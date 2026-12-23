@@ -3,3 +3,8 @@
 
 # IDEs and editors
 .idea/
+
+# Caches and checkpoints
+.ruff_cache/
+__pycache__/
+.ipynb_checkpoints/

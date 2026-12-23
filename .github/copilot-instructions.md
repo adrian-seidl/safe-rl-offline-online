@@ -11,3 +11,6 @@
 - **Action & Cost Handling:**
   - Never normalize or scale cost signals (`info["cost"]`).
   - For on-policy algorithms (PPO, FOCOPS, CSPO), store **unclipped** actions in rollout buffers so `log_prob` calculations remain mathematically exact.
+
+## Git Conventions
+- Use **Conventional Commits** (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`) with concise, imperative descriptions (e.g., `refactor: extract MLPBackbone into networks.py`).

@@ -1,0 +1,7 @@
+﻿[tool.ruff]
+target-version = "py314"
+preview = true
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = ["incorrect-blank-line-before-class-docstring", "multiline-docstring-summary-on-first-line", "missing-trailing-comma"]
