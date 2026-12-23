@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import torch
 from torch import nn
+from torch.distributions import Normal
 from torch.nn import functional
 
 if TYPE_CHECKING:
@@ -83,7 +84,6 @@ class Actor(BaseNetwork):
         self,
         state_dim: int,
         action_dim: int,
-        max_action: float,
         hidden_dim: int = 128,
     ) -> None:
         """Initialize the Actor network.
@@ -91,7 +91,6 @@ class Actor(BaseNetwork):
         Args:
             state_dim: Dimension of the state space.
             action_dim: Dimension of the action space.
-            max_action: Maximum value of the actions.
             hidden_dim: Dimension of the hidden layers.
 
         """
@@ -99,50 +98,47 @@ class Actor(BaseNetwork):
         self.backbone: MLP = MLP(
             input_dim=state_dim, hidden_dim=hidden_dim, output_dim=action_dim
         )
-        self.max_action: float = max_action
+        self.log_std: nn.Parameter = nn.Parameter(torch.zeros(1, action_dim))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> Normal:
         """Forward pass of the Actor network.
 
         Args:
             x: Input tensor of shape (batch_size, state_dim)
 
         Returns:
-            Scaled action tensor of shape (batch_size, action_dim)
-            with values in the range [-max_action, max_action]
+            Normal distribution over actions of shape (batch_size, action_dim)
 
         """
-        return torch.tanh(self.backbone(x)) * self.max_action
+        mean: torch.Tensor = self.backbone(x)
+        std: torch.Tensor = self.log_std.exp().expand_as(mean)
+        return Normal(mean, std)
 
 
 class Critic(BaseNetwork):
-    """Critic network for estimating the value of state-action pairs."""
+    """Critic network for estimating the state-value function V(s)."""
 
-    def __init__(self, state_dim: int, action_dim: int, hidden_dim: int = 128) -> None:
+    def __init__(self, state_dim: int, hidden_dim: int = 128) -> None:
         """Initialize the Critic network.
 
         Args:
             state_dim: Dimension of the state space.
-            action_dim: Dimension of the action space.
             hidden_dim: Dimension of the hidden layers.
 
         """
         super().__init__()
         self.backbone: MLP = MLP(
-            input_dim=state_dim + action_dim, hidden_dim=hidden_dim, output_dim=1
+            input_dim=state_dim, hidden_dim=hidden_dim, output_dim=1
         )
 
-    def forward(self, s: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+    def forward(self, s: torch.Tensor) -> torch.Tensor:
         """Forward pass of the Critic network.
 
         Args:
             s: Input tensor of shape (batch_size, state_dim)
-            a: Input tensor of shape (batch_size, action_dim)
 
         Returns:
-            Estimated Q-value tensor of shape (batch_size, 1)
-            for the given state-action pairs.
+            Estimated state value tensor of shape (batch_size, 1)
 
         """
-        x: torch.Tensor = torch.cat((s, a), dim=1)
-        return self.backbone(x)
+        return self.backbone(s)
