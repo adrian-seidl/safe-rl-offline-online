@@ -44,8 +44,8 @@ class BaseNetwork(nn.Module):
         self.load_state_dict(state_dict)
 
 
-class MLP(nn.Module):
-    """Two hidden-layer MLP with SiLU activations."""
+class MLP(BaseNetwork):
+    """MLP backbone for actor and critic networks."""
 
     def __init__(self, input_dim: int, hidden_dim: int, output_dim: int) -> None:
         """Initialize the MLP backbone.
