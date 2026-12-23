@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 
 import torch
 from torch import nn
-from torch.distributions import Normal
 from torch.nn import functional
 
 if TYPE_CHECKING:
@@ -77,68 +76,33 @@ class MLP(nn.Module):
         return self.layer_3(h_2)
 
 
-class Actor(BaseNetwork):
-    """Actor network for continuous action spaces."""
+class PPO:
+    """Proximal Policy Optimization (PPO) algorithm implementation."""
 
     def __init__(
         self,
         state_dim: int,
         action_dim: int,
+        device: torch.device,
         hidden_dim: int = 128,
     ) -> None:
-        """Initialize the Actor network.
+        """Initialize the PPO agent.
 
         Args:
             state_dim: Dimension of the state space.
             action_dim: Dimension of the action space.
-            hidden_dim: Dimension of the hidden layers.
+            device: Device to run the networks on (CPU or GPU).
+            hidden_dim: Dimension of the hidden layers in the networks.
 
         """
-        super().__init__()
-        self.backbone: MLP = MLP(
+        self.device: torch.device = device
+        self.actor: MLP = MLP(
             input_dim=state_dim, hidden_dim=hidden_dim, output_dim=action_dim
+        ).to(device)
+        self.log_std: nn.Parameter = nn.Parameter(
+            torch.zeros(1, action_dim, device=device)
         )
-        self.log_std: nn.Parameter = nn.Parameter(torch.zeros(1, action_dim))
 
-    def forward(self, x: torch.Tensor) -> Normal:
-        """Forward pass of the Actor network.
-
-        Args:
-            x: Input tensor of shape (batch_size, state_dim)
-
-        Returns:
-            Normal distribution over actions of shape (batch_size, action_dim)
-
-        """
-        mean: torch.Tensor = self.backbone(x)
-        std: torch.Tensor = self.log_std.exp().expand_as(mean)
-        return Normal(mean, std)
-
-
-class Critic(BaseNetwork):
-    """Critic network for estimating the state-value function V(s)."""
-
-    def __init__(self, state_dim: int, hidden_dim: int = 128) -> None:
-        """Initialize the Critic network.
-
-        Args:
-            state_dim: Dimension of the state space.
-            hidden_dim: Dimension of the hidden layers.
-
-        """
-        super().__init__()
-        self.backbone: MLP = MLP(
+        self.critic: MLP = MLP(
             input_dim=state_dim, hidden_dim=hidden_dim, output_dim=1
-        )
-
-    def forward(self, s: torch.Tensor) -> torch.Tensor:
-        """Forward pass of the Critic network.
-
-        Args:
-            s: Input tensor of shape (batch_size, state_dim)
-
-        Returns:
-            Estimated state value tensor of shape (batch_size, 1)
-
-        """
-        return self.backbone(s)
+        ).to(device)
