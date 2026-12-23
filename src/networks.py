@@ -47,8 +47,8 @@ class Actor(nn.Module):
             with values in the range [-max_action, max_action]
 
         """
-        x = functional.silu(self.layer_1(x))
-        x = functional.silu(self.layer_2(x))
+        x: torch.Tensor = functional.silu(self.layer_1(x))
+        x: torch.Tensor = functional.silu(self.layer_2(x))
         return torch.tanh(self.layer_3(x)) * self.max_action
 
     def save(self, filename: str | Path) -> None:
@@ -72,8 +72,10 @@ class Actor(nn.Module):
             map_location: Device to map the loaded parameters to.
 
         """
-        target_device = (
+        target_device: torch.device = (
             next(self.parameters()).device if map_location is None else map_location
         )
-        state_dict = torch.load(filename, map_location=target_device, weights_only=True)
+        state_dict: dict[str, torch.Tensor] = torch.load(
+            filename, map_location=target_device, weights_only=True
+        )
         self.load_state_dict(state_dict)
