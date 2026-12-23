@@ -1,14 +1,11 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Neural network architectures for continuous-control RL."""
 
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import torch
 from torch import nn
 from torch.nn import functional
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class BaseNetwork(nn.Module):
@@ -21,7 +18,9 @@ class BaseNetwork(nn.Module):
             filename: Path to the file where the model parameters will be saved.
 
         """
-        torch.save(self.state_dict(), filename)
+        path: Path = Path(filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(self.state_dict(), path)
 
     def load(
         self,
