@@ -1,11 +1,30 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Proximal Policy Optimization (PPO) agent."""
 
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
 import torch
 from torch import nn, optim
 from torch.distributions import Normal
 
 from src.networks import MLP
+
+if TYPE_CHECKING:
+    from src.buffers import RolloutBuffer
+
+
+@dataclass(frozen=True, slots=True)
+class PPOConfig:
+    """Configuration for PPO agent."""
+
+    hidden_dim: int = 64
+    lr: float = 3e-4
+    update_epochs: int = 10
+    minibatch_size: int = 64
+    clip_epsilon: float = 0.2
+    entropy_coef: float = 0.0
+    max_grad_norm: float = 0.5
 
 
 class PPO:
@@ -16,8 +35,7 @@ class PPO:
         state_dim: int,
         action_dim: int,
         device: torch.device,
-        hidden_dim: int = 64,
-        lr: float = 3e-4,
+        config: PPOConfig | None = None,
     ) -> None:
         """Initialize the PPO agent.
 
@@ -25,14 +43,14 @@ class PPO:
             state_dim: Dimension of the state space.
             action_dim: Dimension of the action space.
             device: Device to run the networks on (CPU or GPU).
-            hidden_dim: Dimension of the hidden layers in the networks.
-            lr: Learning rate for the optimizer.
+            config: Configuration for PPO.
 
         """
+        self.config: PPOConfig = PPOConfig() if config is None else config
         self.device: torch.device = device
         self.actor: MLP = MLP(
             input_dim=state_dim,
-            hidden_dim=hidden_dim,
+            hidden_dim=self.config.hidden_dim,
             output_dim=action_dim,
         ).to(device)
         self.log_std: nn.Parameter = nn.Parameter(
@@ -40,14 +58,17 @@ class PPO:
         )
 
         self.critic: MLP = MLP(
-            input_dim=state_dim, hidden_dim=hidden_dim, output_dim=1, output_std=1.0
+            input_dim=state_dim,
+            hidden_dim=self.config.hidden_dim,
+            output_dim=1,
+            output_std=1.0,
         ).to(device)
 
         self.actor_optimizer: optim.Adam = optim.Adam(
-            [*self.actor.parameters(), self.log_std], lr=lr, eps=1e-5
+            [*self.actor.parameters(), self.log_std], lr=self.config.lr, eps=1e-5
         )
         self.critic_optimizer: optim.Adam = optim.Adam(
-            self.critic.parameters(), lr=lr, eps=1e-5
+            self.critic.parameters(), lr=self.config.lr, eps=1e-5
         )
 
     @torch.no_grad()
@@ -89,3 +110,151 @@ class PPO:
         """
         state = state.to(self.device)
         return self.critic(state).squeeze(-1)
+
+    def update(self, buffer: RolloutBuffer) -> dict[str, float]:
+        """Update the actor and critic networks using the collected experiences.
+
+        Args:
+            buffer: Rollout buffer containing collected experiences.
+
+        Returns:
+            Dictionary containing the updated metrics.
+
+        """
+        totals: dict[str, float] = {
+            "policy_loss": 0.0,
+            "value_loss": 0.0,
+            "entropy": 0.0,
+            "approx_kl": 0.0,
+        }
+
+        num_updates: int = 0
+
+        for _ in range(self.config.update_epochs):
+            for batch in buffer.get_batches(self.config.minibatch_size):
+                metrics: dict[str, float] = self._update_minibatch(batch)
+                for key, value in metrics.items():
+                    totals[key] += value
+                num_updates += 1
+
+        if num_updates == 0:
+            return {}
+
+        return {key: value / num_updates for key, value in totals.items()}
+
+    def _update_minibatch(
+        self,
+        batch: tuple[
+            torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
+        ],
+    ) -> dict[str, float]:
+        """Update the actor and critic networks using a minibatch of experiences.
+
+        Args:
+            batch: Tuple containing states, actions, old log probabilities,
+                advantages, and returns.
+
+        Returns:
+            Dictionary containing the updated metrics for this minibatch.
+
+        """
+        states, actions, old_log_probs, advantages, returns = batch
+        actor_loss, policy_loss, entropy, approx_kl = self._compute_actor_loss(
+            states, actions, old_log_probs, advantages
+        )
+        self._step_optimizer(
+            self.actor_optimizer, actor_loss, [*self.actor.parameters(), self.log_std]
+        )
+        value_loss: torch.Tensor = self._compute_critic_loss(states, returns)
+        self._step_optimizer(
+            self.critic_optimizer,
+            value_loss,
+            list(self.critic.parameters()),
+        )
+
+        return {
+            "policy_loss": policy_loss,
+            "value_loss": value_loss.item(),
+            "entropy": entropy,
+            "approx_kl": approx_kl,
+        }
+
+    def _compute_actor_loss(
+        self,
+        states: torch.Tensor,
+        actions: torch.Tensor,
+        old_log_probs: torch.Tensor,
+        advantages: torch.Tensor,
+    ) -> tuple[torch.Tensor, float, float, float]:
+        """Compute the actor loss using PPO's clipped objective.
+
+        Args:
+            states: Batch of states.
+            actions: Batch of actions taken.
+            old_log_probs: Log probabilities of the actions under the old policy.
+            advantages: Advantage estimates for the actions.
+
+        Returns:
+            Tuple of actor loss, policy loss, entropy, and approximate KL.
+
+        """
+        dist: Normal = Normal(self.actor(states), torch.exp(self.log_std))
+        new_log_probs: torch.Tensor = dist.log_prob(actions).sum(dim=-1)
+        entropy: torch.Tensor = dist.entropy().sum(dim=-1).mean()
+
+        normalized_advantages: torch.Tensor = (
+            (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+            if advantages.numel() > 1
+            else advantages
+        )
+
+        log_ratio: torch.Tensor = new_log_probs - old_log_probs
+        ratio: torch.Tensor = torch.exp(log_ratio)
+        surrogate_1: torch.Tensor = ratio * normalized_advantages
+        surrogate_2: torch.Tensor = (
+            torch.clamp(
+                ratio, 1.0 - self.config.clip_epsilon, 1.0 + self.config.clip_epsilon
+            )
+            * normalized_advantages
+        )
+        policy_loss: torch.Tensor = -torch.min(surrogate_1, surrogate_2).mean()
+        actor_loss: torch.Tensor = policy_loss - self.config.entropy_coef * entropy
+
+        with torch.no_grad():
+            approx_kl: float = ((ratio - 1.0) - log_ratio).mean().item()
+
+        return actor_loss, policy_loss.item(), entropy.item(), approx_kl
+
+    def _compute_critic_loss(
+        self, states: torch.Tensor, returns: torch.Tensor
+    ) -> torch.Tensor:
+        """Compute the value function MSE loss.
+
+        Args:
+            states: Batch of states.
+            returns: Batch of returns.
+
+        Returns:
+            Returns the MSE loss.
+
+        """
+        return 0.5 * nn.functional.mse_loss(self.critic(states).squeeze(-1), returns)
+
+    def _step_optimizer(
+        self,
+        optimizer: optim.Optimizer,
+        loss: torch.Tensor,
+        parameters: list[nn.Parameter],
+    ) -> None:
+        """Backpropagate loss, clip gradients, and step the optimizer.
+
+        Args:
+            optimizer: Optimizer object.
+            loss: Loss function.
+            parameters: List of nn.Parameters objects.
+
+        """
+        optimizer.zero_grad()
+        loss.backward()
+        nn.utils.clip_grad_norm_(parameters, self.config.max_grad_norm)
+        optimizer.step()

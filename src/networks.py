@@ -5,7 +5,6 @@ from pathlib import Path
 
 import torch
 from torch import nn
-from torch.nn import functional
 
 
 class BaseNetwork(nn.Module):
@@ -90,6 +89,6 @@ class MLP(BaseNetwork):
             Output tensor of shape (batch_size, output_dim)
 
         """
-        h_1: torch.Tensor = functional.silu(self.layer_1(x))
-        h_2: torch.Tensor = functional.silu(self.layer_2(h_1))
+        h_1: torch.Tensor = nn.functional.silu(self.layer_1(x))
+        h_2: torch.Tensor = nn.functional.silu(self.layer_2(h_1))
         return self.layer_3(h_2)

@@ -12,7 +12,17 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class Transition:
-    """Dataclass for storing a single transition in the rollout buffer."""
+    """Dataclass for storing a single transition in the rollout buffer.
+
+    Args:
+        state: The state at the current time step.
+        action: The action taken at the current time step.
+        log_prob: The log probability of the action taken.
+        reward: The reward received after taking the action.
+        done: A boolean indicating whether the episode has terminated.
+        value: The value estimate of the state.
+
+    """
 
     state: torch.Tensor
     action: torch.Tensor
@@ -148,8 +158,8 @@ class RolloutBuffer:
         states: torch.Tensor = self.states[: self.ptr].reshape(total_samples, -1)
         actions: torch.Tensor = self.actions[: self.ptr].reshape(total_samples, -1)
         log_probs: torch.Tensor = self.log_probs[: self.ptr].reshape(total_samples)
-        returns: torch.Tensor = self.returns[: self.ptr].reshape(total_samples)
         advantages: torch.Tensor = self.advantages[: self.ptr].reshape(total_samples)
+        returns: torch.Tensor = self.returns[: self.ptr].reshape(total_samples)
 
         for start in range(0, total_samples, minibatch_size):
             batch_idx: torch.Tensor = indices[start : start + minibatch_size]
@@ -157,8 +167,8 @@ class RolloutBuffer:
                 states[batch_idx],
                 actions[batch_idx],
                 log_probs[batch_idx],
-                returns[batch_idx],
                 advantages[batch_idx],
+                returns[batch_idx],
             )
 
     def reset(self) -> None:
