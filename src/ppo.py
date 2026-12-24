@@ -15,7 +15,7 @@ class PPO:
         state_dim: int,
         action_dim: int,
         device: torch.device,
-        hidden_dim: int = 128,
+        hidden_dim: int = 64,
     ) -> None:
         """Initialize the PPO agent.
 
