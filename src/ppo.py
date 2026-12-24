@@ -131,7 +131,7 @@ class PPO:
         num_updates: int = 0
 
         for _ in range(self.config.update_epochs):
-            for batch in buffer.get_batches(self.config.minibatch_size):
+            for batch in buffer.get_batches(minibatch_size=self.config.minibatch_size):
                 metrics: dict[str, float] = self._update_minibatch(batch)
                 for key, value in metrics.items():
                     totals[key] += value
@@ -213,7 +213,9 @@ class PPO:
         surrogate_1: torch.Tensor = ratio * normalized_advantages
         surrogate_2: torch.Tensor = (
             torch.clamp(
-                ratio, 1.0 - self.config.clip_epsilon, 1.0 + self.config.clip_epsilon
+                ratio,
+                min=1.0 - self.config.clip_epsilon,
+                max=1.0 + self.config.clip_epsilon,
             )
             * normalized_advantages
         )
@@ -256,5 +258,5 @@ class PPO:
         """
         optimizer.zero_grad()
         loss.backward()
-        nn.utils.clip_grad_norm_(parameters, self.config.max_grad_norm)
+        nn.utils.clip_grad_norm_(parameters, max_norm=self.config.max_grad_norm)
         optimizer.step()
