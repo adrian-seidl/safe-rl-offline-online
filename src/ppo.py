@@ -28,12 +28,14 @@ class PPO:
         """
         self.device: torch.device = device
         self.actor: MLP = MLP(
-            input_dim=state_dim, hidden_dim=hidden_dim, output_dim=action_dim
+            input_dim=state_dim,
+            hidden_dim=hidden_dim,
+            output_dim=action_dim,
         ).to(device)
         self.log_std: nn.Parameter = nn.Parameter(
-            torch.zeros(1, action_dim, device=device)
+            torch.zeros(action_dim, device=device)
         )
 
         self.critic: MLP = MLP(
-            input_dim=state_dim, hidden_dim=hidden_dim, output_dim=1
+            input_dim=state_dim, hidden_dim=hidden_dim, output_dim=1, output_std=1.0
         ).to(device)

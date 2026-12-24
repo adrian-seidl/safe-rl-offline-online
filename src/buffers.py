@@ -17,8 +17,8 @@ class Transition:
     state: torch.Tensor
     action: torch.Tensor
     log_prob: torch.Tensor
-    reward: float
-    done: bool
+    reward: torch.Tensor
+    done: torch.Tensor
     value: torch.Tensor
 
 
@@ -31,6 +31,7 @@ class RolloutBuffer:
         state_dim: int,
         action_dim: int,
         device: torch.device,
+        num_envs: int = 1,
     ) -> None:
         """Initialize the rollout buffer.
 
@@ -39,23 +40,29 @@ class RolloutBuffer:
             state_dim: Dimension of the state space.
             action_dim: Dimension of the action space.
             device: Device to store the buffer tensors on.
+            num_envs: Number of parallel environments.
 
         """
         self.buffer_size: int = buffer_size
+        self.num_envs: int = num_envs
         self.device: torch.device = device
         self.ptr: int = 0
 
-        self.states: torch.Tensor = torch.zeros((buffer_size, state_dim), device=device)
-        self.actions: torch.Tensor = torch.zeros(
-            (buffer_size, action_dim), device=device
+        self.states: torch.Tensor = torch.zeros(
+            (buffer_size, num_envs, state_dim), device=device
         )
-        self.log_probs: torch.Tensor = torch.zeros(buffer_size, device=device)
-        self.rewards: torch.Tensor = torch.zeros(buffer_size, device=device)
-        self.dones: torch.Tensor = torch.zeros(buffer_size, device=device)
-        self.values: torch.Tensor = torch.zeros(buffer_size, device=device)
+        self.actions: torch.Tensor = torch.zeros(
+            (buffer_size, num_envs, action_dim), device=device
+        )
+        self.log_probs: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
+        self.rewards: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
+        self.dones: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
+        self.values: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
 
-        self.advantages: torch.Tensor = torch.zeros(buffer_size, device=device)
-        self.returns: torch.Tensor = torch.zeros(buffer_size, device=device)
+        self.advantages: torch.Tensor = torch.zeros(
+            buffer_size, num_envs, device=device
+        )
+        self.returns: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
 
     def add(self, transition: Transition) -> None:
         """Add a transition to the buffer.
@@ -74,12 +81,12 @@ class RolloutBuffer:
             )
             raise IndexError(msg)
 
-        self.states[self.ptr] = transition.state
-        self.actions[self.ptr] = transition.action
-        self.log_probs[self.ptr] = transition.log_prob
-        self.rewards[self.ptr] = transition.reward
-        self.dones[self.ptr] = transition.done
-        self.values[self.ptr] = transition.value
+        self.states[self.ptr] = transition.state.detach()
+        self.actions[self.ptr] = transition.action.detach()
+        self.log_probs[self.ptr] = transition.log_prob.detach()
+        self.rewards[self.ptr] = transition.reward.detach()
+        self.dones[self.ptr] = transition.done.detach()
+        self.values[self.ptr] = transition.value.detach()
 
         self.ptr += 1
 
@@ -98,10 +105,13 @@ class RolloutBuffer:
             gae_lambda: GAE lambda parameter.
 
         """
-        last_value = last_value.squeeze()
-        last_advantage: torch.Tensor = torch.tensor(0.0, device=self.device)
+        if self.ptr == 0:
+            return
+
+        last_value = last_value.detach().to(self.device)
+        last_advantage: torch.Tensor = torch.zeros(self.num_envs, device=self.device)
         for step in reversed(range(self.ptr)):
-            next_non_terminal: float | torch.Tensor = 1.0 - self.dones[step]
+            next_non_terminal: torch.Tensor = 1.0 - self.dones[step]
             next_value: torch.Tensor = (
                 last_value if step == self.ptr - 1 else self.values[step + 1]
             )
@@ -132,16 +142,23 @@ class RolloutBuffer:
             Minibatches of transitions.
 
         """
-        indices = torch.randperm(self.ptr, device=self.device)
-        for start in range(0, self.ptr, minibatch_size):
-            end = start + minibatch_size
-            batch_idx = indices[start:end]
+        total_samples: int = self.ptr * self.num_envs
+        indices: torch.Tensor = torch.randperm(total_samples, device=self.device)
+
+        states: torch.Tensor = self.states[: self.ptr].reshape(total_samples, -1)
+        actions: torch.Tensor = self.actions[: self.ptr].reshape(total_samples, -1)
+        log_probs: torch.Tensor = self.log_probs[: self.ptr].reshape(total_samples)
+        returns: torch.Tensor = self.returns[: self.ptr].reshape(total_samples)
+        advantages: torch.Tensor = self.advantages[: self.ptr].reshape(total_samples)
+
+        for start in range(0, total_samples, minibatch_size):
+            batch_idx: torch.Tensor = indices[start:start + minibatch_size]
             yield (
-                self.states[batch_idx],
-                self.actions[batch_idx],
-                self.log_probs[batch_idx],
-                self.returns[batch_idx],
-                self.advantages[batch_idx],
+                states[batch_idx],
+                actions[batch_idx],
+                log_probs[batch_idx],
+                returns[batch_idx],
+                advantages[batch_idx],
             )
 
     def reset(self) -> None:

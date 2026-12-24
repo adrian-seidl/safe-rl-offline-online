@@ -41,24 +41,44 @@ class BaseNetwork(nn.Module):
             filename, map_location=target_device, weights_only=True
         )
         self.load_state_dict(state_dict)
+        self.to(target_device)
 
 
 class MLP(BaseNetwork):
     """MLP backbone for actor and critic networks."""
 
-    def __init__(self, input_dim: int, hidden_dim: int, output_dim: int) -> None:
+    def __init__(
+        self, input_dim: int, hidden_dim: int, output_dim: int, output_std: float = 0.01
+    ) -> None:
         """Initialize the MLP backbone.
 
         Args:
             input_dim: Dimension of the input features.
             hidden_dim: Dimension of the hidden layers.
             output_dim: Dimension of the output features.
+            output_std: Orthogonal gain for the output layer weights.
 
         """
         super().__init__()
         self.layer_1: nn.Linear = nn.Linear(input_dim, hidden_dim)
         self.layer_2: nn.Linear = nn.Linear(hidden_dim, hidden_dim)
         self.layer_3: nn.Linear = nn.Linear(hidden_dim, output_dim)
+
+        self._init_layer(self.layer_1, std=2**0.5)
+        self._init_layer(self.layer_2, std=2**0.5)
+        self._init_layer(self.layer_3, std=output_std)
+
+    @staticmethod
+    def _init_layer(layer: nn.Linear, std: float) -> None:
+        """Initialize the weights and biases of a linear layer.
+
+        Args:
+            layer: The linear layer to initialize.
+            std: Standard deviation for weight initialization.
+
+        """
+        nn.init.orthogonal_(layer.weight, gain=std)
+        nn.init.constant_(layer.bias, val=0.0)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass of the MLP.
