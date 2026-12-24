@@ -109,7 +109,7 @@ class RolloutBuffer:
             return
 
         last_value = last_value.detach().to(self.device)
-        last_advantage: torch.Tensor = torch.zeros(self.num_envs, device=self.device)
+        last_advantage = torch.zeros(self.num_envs, device=self.device)
         for step in reversed(range(self.ptr)):
             next_non_terminal: torch.Tensor = 1.0 - self.dones[step]
             next_value: torch.Tensor = (
