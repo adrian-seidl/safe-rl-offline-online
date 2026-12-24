@@ -152,7 +152,7 @@ class RolloutBuffer:
         advantages: torch.Tensor = self.advantages[: self.ptr].reshape(total_samples)
 
         for start in range(0, total_samples, minibatch_size):
-            batch_idx: torch.Tensor = indices[start:start + minibatch_size]
+            batch_idx: torch.Tensor = indices[start : start + minibatch_size]
             yield (
                 states[batch_idx],
                 actions[batch_idx],
