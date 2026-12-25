@@ -19,8 +19,11 @@ class Transition:
         action: The action taken at the current time step.
         log_prob: The log probability of the action taken.
         reward: The reward received after taking the action.
-        done: A boolean indicating whether the episode has terminated.
+        terminated: Boolean tensor indicating true environment termination.
+        truncated: Boolean tensor indicating episode truncation (e.g., time limit).
         value: The value estimate of the state.
+        final_value: Optional value estimate of the pre-set next state for
+            truncated steps.
 
     """
 
@@ -28,8 +31,10 @@ class Transition:
     action: torch.Tensor
     log_prob: torch.Tensor
     reward: torch.Tensor
-    done: torch.Tensor
+    terminated: torch.Tensor
+    truncated: torch.Tensor
     value: torch.Tensor
+    final_value: torch.Tensor | None = None
 
 
 class RolloutBuffer:
@@ -66,8 +71,16 @@ class RolloutBuffer:
         )
         self.log_probs: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
         self.rewards: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
-        self.dones: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
+        self.terminated: torch.Tensor = torch.zeros(
+            buffer_size, num_envs, dtype=torch.bool, device=device
+        )
+        self.truncated: torch.Tensor = torch.zeros(
+            buffer_size, num_envs, dtype=torch.bool, device=device
+        )
         self.values: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
+        self.final_values: torch.Tensor = torch.zeros(
+            buffer_size, num_envs, device=device
+        )
 
         self.advantages: torch.Tensor = torch.zeros(
             buffer_size, num_envs, device=device
@@ -95,8 +108,14 @@ class RolloutBuffer:
         self.actions[self.ptr] = transition.action.detach()
         self.log_probs[self.ptr] = transition.log_prob.detach()
         self.rewards[self.ptr] = transition.reward.detach()
-        self.dones[self.ptr] = transition.done.detach()
+        self.terminated[self.ptr] = transition.terminated.detach().bool()
+        self.truncated[self.ptr] = transition.truncated.detach().bool()
         self.values[self.ptr] = transition.value.detach()
+
+        if transition.final_value is not None:
+            self.final_values[self.ptr] = transition.final_value.detach()
+        else:
+            self.final_values[self.ptr].zero_()
 
         self.ptr += 1
 
@@ -120,10 +139,21 @@ class RolloutBuffer:
 
         last_value = last_value.detach().to(self.device)
         last_advantage = torch.zeros(self.num_envs, device=self.device)
+
         for step in reversed(range(self.ptr)):
-            next_non_terminal: torch.Tensor = 1.0 - self.dones[step]
-            next_value: torch.Tensor = (
+            episode_end = torch.logical_or(
+                self.terminated[step], self.truncated[step]
+            ).float()
+            next_non_episode_end = 1.0 - episode_end
+
+            next_non_terminal: torch.Tensor = 1.0 - self.terminated[step].float()
+            default_next_value: torch.Tensor = (
                 last_value if step == self.ptr - 1 else self.values[step + 1]
+            )
+            next_value: torch.Tensor = torch.where(
+                self.truncated[step],
+                self.final_values[step],
+                default_next_value,
             )
 
             delta: torch.Tensor = (
@@ -132,7 +162,7 @@ class RolloutBuffer:
                 - self.values[step]
             )
             last_advantage = (
-                delta + gamma * gae_lambda * next_non_terminal * last_advantage
+                delta + gamma * gae_lambda * next_non_episode_end * last_advantage
             )
             self.advantages[step] = last_advantage
 

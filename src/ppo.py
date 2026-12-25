@@ -6,9 +6,8 @@ from typing import TYPE_CHECKING
 
 import torch
 from torch import nn, optim
-from torch.distributions import Normal
 
-from src.networks import MLP
+from src.networks import GaussianActor, ValueNetwork
 
 if TYPE_CHECKING:
     from src.buffers import RolloutBuffer
@@ -48,24 +47,19 @@ class PPO:
         """
         self.config: PPOConfig = PPOConfig() if config is None else config
         self.device: torch.device = device
-        self.actor: MLP = MLP(
-            input_dim=state_dim,
-            hidden_dim=self.config.hidden_dim,
-            output_dim=action_dim,
-        ).to(device)
-        self.log_std: nn.Parameter = nn.Parameter(
-            torch.zeros(action_dim, device=device)
-        )
 
-        self.critic: MLP = MLP(
-            input_dim=state_dim,
+        self.actor: GaussianActor = GaussianActor(
+            state_dim=state_dim,
+            action_dim=action_dim,
             hidden_dim=self.config.hidden_dim,
-            output_dim=1,
-            output_std=1.0,
+        ).to(device)
+        self.critic: ValueNetwork = ValueNetwork(
+            state_dim=state_dim,
+            hidden_dim=self.config.hidden_dim,
         ).to(device)
 
         self.actor_optimizer: optim.Adam = optim.Adam(
-            [*self.actor.parameters(), self.log_std], lr=self.config.lr, eps=1e-5
+            self.actor.parameters(), lr=self.config.lr, eps=1e-5
         )
         self.critic_optimizer: optim.Adam = optim.Adam(
             self.critic.parameters(), lr=self.config.lr, eps=1e-5
@@ -88,13 +82,8 @@ class PPO:
 
         """
         state = state.to(self.device)
-        mean: torch.Tensor = self.actor(state)
-        std: torch.Tensor = torch.exp(self.log_std)
-        dist: Normal = Normal(mean, std)
-
-        action: torch.Tensor = mean if deterministic else dist.sample()
-        log_prob: torch.Tensor = dist.log_prob(action).sum(dim=-1)
-        value: torch.Tensor = self.critic(state).squeeze(-1)
+        action, log_prob = self.actor.sample(state, deterministic=deterministic)
+        value: torch.Tensor = self.critic(state)
         return action, log_prob, value
 
     @torch.no_grad()
@@ -109,7 +98,7 @@ class PPO:
 
         """
         state = state.to(self.device)
-        return self.critic(state).squeeze(-1)
+        return self.critic(state)
 
     def update(self, buffer: RolloutBuffer) -> dict[str, float]:
         """Update the actor and critic networks using the collected experiences.
@@ -163,7 +152,7 @@ class PPO:
             states, actions, old_log_probs, advantages
         )
         self._step_optimizer(
-            self.actor_optimizer, actor_loss, [*self.actor.parameters(), self.log_std]
+            self.actor_optimizer, actor_loss, list(self.actor.parameters())
         )
         value_loss: torch.Tensor = self._compute_critic_loss(states, returns)
         self._step_optimizer(
@@ -198,9 +187,8 @@ class PPO:
             Tuple of actor loss, policy loss, entropy, and approximate KL.
 
         """
-        dist: Normal = Normal(self.actor(states), torch.exp(self.log_std))
-        new_log_probs: torch.Tensor = dist.log_prob(actions).sum(dim=-1)
-        entropy: torch.Tensor = dist.entropy().sum(dim=-1).mean()
+        new_log_probs, entropy_per_sample = self.actor.evaluate_actions(states, actions)
+        entropy: torch.Tensor = entropy_per_sample.mean()
 
         normalized_advantages: torch.Tensor = (
             (advantages - advantages.mean()) / (advantages.std() + 1e-8)
@@ -240,7 +228,7 @@ class PPO:
             Returns the MSE loss.
 
         """
-        return 0.5 * nn.functional.mse_loss(self.critic(states).squeeze(-1), returns)
+        return 0.5 * nn.functional.mse_loss(self.critic(states), returns)
 
     def _step_optimizer(
         self,
