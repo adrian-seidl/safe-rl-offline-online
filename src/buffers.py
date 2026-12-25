@@ -104,16 +104,22 @@ class RolloutBuffer:
             )
             raise IndexError(msg)
 
-        self.states[self.ptr] = transition.state.detach()
-        self.actions[self.ptr] = transition.action.detach()
-        self.log_probs[self.ptr] = transition.log_prob.detach()
-        self.rewards[self.ptr] = transition.reward.detach()
-        self.terminated[self.ptr] = transition.terminated.detach().bool()
-        self.truncated[self.ptr] = transition.truncated.detach().bool()
-        self.values[self.ptr] = transition.value.detach()
+        self.states[self.ptr] = transition.state.detach().to(self.device)
+        self.actions[self.ptr] = transition.action.detach().to(self.device)
+        self.log_probs[self.ptr] = transition.log_prob.detach().to(self.device)
+        self.rewards[self.ptr] = transition.reward.detach().to(self.device)
+        self.terminated[self.ptr] = transition.terminated.detach().to(
+            self.device, dtype=torch.bool
+        )
+        self.truncated[self.ptr] = transition.truncated.detach().to(
+            self.device, dtype=torch.bool
+        )
+        self.values[self.ptr] = transition.value.detach().to(self.device)
 
         if transition.final_value is not None:
-            self.final_values[self.ptr] = transition.final_value.detach()
+            self.final_values[self.ptr] = transition.final_value.detach().to(
+                self.device
+            )
         else:
             self.final_values[self.ptr].zero_()
 
