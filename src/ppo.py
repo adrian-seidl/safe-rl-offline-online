@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING
 import torch
 from torch import nn, optim
 
-from src.networks import GaussianActor, ValueNetwork
+from .networks import GaussianActor, ValueNetwork
 
 if TYPE_CHECKING:
-    from src.buffers import RolloutBuffer
+    from .buffers import RolloutBatch, RolloutBuffer
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +24,7 @@ class PPOConfig:
     clip_epsilon: float = 0.2
     entropy_coef: float = 0.0
     max_grad_norm: float = 0.5
+    target_kl: float | None = None
 
 
 class PPO:
@@ -81,7 +82,7 @@ class PPO:
             State value estimated by the critic.
 
         """
-        state = state.to(self.device)
+        state = state.to(device=self.device, dtype=torch.float32)
         action, log_prob = self.actor.sample(state, deterministic=deterministic)
         value: torch.Tensor = self.critic(state)
         return action, log_prob, value
@@ -97,7 +98,7 @@ class PPO:
             Value of the state according to the critic.
 
         """
-        state = state.to(self.device)
+        state = state.to(device=self.device, dtype=torch.float32)
         return self.critic(state)
 
     def update(self, buffer: RolloutBuffer) -> dict[str, float]:
@@ -110,21 +111,41 @@ class PPO:
             Dictionary containing the updated metrics.
 
         """
+        if buffer.ptr == 0:
+            return {}
+
+        total_samples: int = buffer.ptr * buffer.num_envs
+        expected_batches: int = (
+            total_samples + self.config.minibatch_size - 1
+        ) // self.config.minibatch_size
+
+        if expected_batches == 0:
+            return {}
+
         totals: dict[str, float] = {
             "policy_loss": 0.0,
             "value_loss": 0.0,
             "entropy": 0.0,
             "approx_kl": 0.0,
+            "clip_fraction": 0.0,
         }
-
         num_updates: int = 0
 
         for _ in range(self.config.update_epochs):
+            epoch_kl: float = 0.0
+
             for batch in buffer.get_batches(minibatch_size=self.config.minibatch_size):
                 metrics: dict[str, float] = self._update_minibatch(batch)
                 for key, value in metrics.items():
                     totals[key] += value
+                epoch_kl += metrics["approx_kl"]
                 num_updates += 1
+
+            if (
+                self.config.target_kl is not None
+                and (epoch_kl / expected_batches) > self.config.target_kl
+            ):
+                break
 
         if num_updates == 0:
             return {}
@@ -133,9 +154,7 @@ class PPO:
 
     def _update_minibatch(
         self,
-        batch: tuple[
-            torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
-        ],
+        batch: RolloutBatch,
     ) -> dict[str, float]:
         """Update the actor and critic networks using a minibatch of experiences.
 
@@ -147,14 +166,17 @@ class PPO:
             Dictionary containing the updated metrics for this minibatch.
 
         """
-        states, actions, old_log_probs, advantages, returns = batch
-        actor_loss, policy_loss, entropy, approx_kl = self._compute_actor_loss(
-            states, actions, old_log_probs, advantages
+        actor_loss, policy_loss, entropy, approx_kl, clip_fraction = (
+            self._compute_actor_loss(
+                batch.states, batch.actions, batch.log_probs, batch.advantages
+            )
         )
         self._step_optimizer(
             self.actor_optimizer, actor_loss, list(self.actor.parameters())
         )
-        value_loss: torch.Tensor = self._compute_critic_loss(states, returns)
+        value_loss: torch.Tensor = self._compute_critic_loss(
+            batch.states, batch.returns
+        )
         self._step_optimizer(
             self.critic_optimizer,
             value_loss,
@@ -166,6 +188,7 @@ class PPO:
             "value_loss": value_loss.item(),
             "entropy": entropy,
             "approx_kl": approx_kl,
+            "clip_fraction": clip_fraction,
         }
 
     def _compute_actor_loss(
@@ -174,7 +197,7 @@ class PPO:
         actions: torch.Tensor,
         old_log_probs: torch.Tensor,
         advantages: torch.Tensor,
-    ) -> tuple[torch.Tensor, float, float, float]:
+    ) -> tuple[torch.Tensor, float, float, float, float]:
         """Compute the actor loss using PPO's clipped objective.
 
         Args:
@@ -212,8 +235,17 @@ class PPO:
 
         with torch.no_grad():
             approx_kl: float = ((ratio - 1.0) - log_ratio).mean().item()
+            clip_fraction: float = (
+                ((ratio - 1.0).abs() > self.config.clip_epsilon).float().mean().item()
+            )
 
-        return actor_loss, policy_loss.item(), entropy.item(), approx_kl
+        return (
+            actor_loss,
+            policy_loss.item(),
+            entropy.item(),
+            approx_kl,
+            clip_fraction,
+        )
 
     def _compute_critic_loss(
         self, states: torch.Tensor, returns: torch.Tensor

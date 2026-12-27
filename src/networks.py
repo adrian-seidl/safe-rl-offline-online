@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Neural network architectures for continuous-control RL."""
 
+import math
 from pathlib import Path
 
 import torch
@@ -104,6 +105,8 @@ class GaussianActor(BaseNetwork):
         action_dim: int,
         hidden_dim: int = 64,
         log_std_bounds: tuple[float, float] = (-20.0, 2.0),
+        *,
+        squash: bool = True,
     ) -> None:
         """Initialize the Tanh-squashed Gaussian policy network.
 
@@ -112,6 +115,7 @@ class GaussianActor(BaseNetwork):
             action_dim: Dimension of the action space.
             hidden_dim: Dimension of the hidden layers.
             log_std_bounds: Log standard deviation for weight initialization.
+            squash: Whether to use squashing or not.
 
         """
         super().__init__()
@@ -124,8 +128,9 @@ class GaussianActor(BaseNetwork):
         self.log_std_min: float
         self.log_std_max: float
         self.log_std_min, self.log_std_max = log_std_bounds
+        self.squash: bool = squash
 
-    def _distribution(self, state: torch.Tensor) -> Normal:
+    def distribution(self, state: torch.Tensor) -> Normal:
         """Construct the base Gaussian distribution for a given state.
 
         Args:
@@ -142,24 +147,22 @@ class GaussianActor(BaseNetwork):
         return Normal(mean, std)
 
     @staticmethod
-    def _squashed_log_prob(
-        dist: Normal, raw_action: torch.Tensor, squashed_action: torch.Tensor
-    ) -> torch.Tensor:
+    def _squashed_log_prob(dist: Normal, raw_action: torch.Tensor) -> torch.Tensor:
         """Compute log probability of a tanh-squashed Gaussian action.
 
         Args:
             dist: Base Normal distribution.
             raw_action: Unsquashed action sample from the base distribution.
-            squashed_action: Action after applying tanh squashing.
 
         Returns:
             Log probability accounting for the tanh change of variables.
 
         """
         log_prob: torch.Tensor = dist.log_prob(raw_action).sum(dim=-1)
-        correction: torch.Tensor = torch.log(1.0 - squashed_action.pow(2) + 1e-6).sum(
-            dim=-1
-        )
+        correction: torch.Tensor = (
+            2.0
+            * (math.log(2.0) - raw_action - nn.functional.softplus(-2.0 * raw_action))
+        ).sum(dim=-1)
         return log_prob - correction
 
     def sample(
@@ -169,17 +172,22 @@ class GaussianActor(BaseNetwork):
 
         Args:
             state: Input state tensor.
-            deterministic: Whether to sue the distribution mean instead of sampling.
+            deterministic: Whether to use the distribution mean instead of sampling.
 
         Returns:
             Tuple of squashed action and its log probability.
 
         """
-        dist: Normal = self._distribution(state)
+        dist: Normal = self.distribution(state)
         raw_action: torch.Tensor = dist.mean if deterministic else dist.rsample()
-        action: torch.Tensor = torch.tanh(raw_action)
-        log_prob: torch.Tensor = self._squashed_log_prob(dist, raw_action, action)
-        return action, log_prob
+        if self.squash:
+            action: torch.Tensor = torch.clamp(
+                torch.tanh(raw_action), min=-1.0 + 1e-6, max=1.0 - 1e-6
+            )
+            log_prob: torch.Tensor = self._squashed_log_prob(dist, torch.atanh(action))
+            return action, log_prob
+        log_prob = dist.log_prob(raw_action).sum(dim=-1)
+        return raw_action, log_prob
 
     def evaluate_actions(
         self, state: torch.Tensor, action: torch.Tensor
@@ -194,15 +202,18 @@ class GaussianActor(BaseNetwork):
             Tuple of log probabilities and base distribution entropy.
 
         """
-        dist: Normal = self._distribution(state)
-        clamped_action: torch.Tensor = torch.clamp(
-            action, min=-1.0 + 1e-6, max=1.0 + 1e-6
-        )
-        raw_actions: torch.Tensor = torch.atanh(clamped_action)
-        log_prob: torch.Tensor = self._squashed_log_prob(
-            dist, raw_actions, clamped_action
-        )
+        dist: Normal = self.distribution(state)
         entropy: torch.Tensor = dist.entropy().sum(dim=-1)
+
+        if self.squash:
+            clamped_action: torch.Tensor = torch.clamp(
+                action, min=-1.0 + 1e-6, max=1.0 - 1e-6
+            )
+            raw_actions: torch.Tensor = torch.atanh(clamped_action)
+            log_prob: torch.Tensor = self._squashed_log_prob(dist, raw_actions)
+            return log_prob, entropy
+
+        log_prob = dist.log_prob(action).sum(dim=-1)
         return log_prob, entropy
 
 

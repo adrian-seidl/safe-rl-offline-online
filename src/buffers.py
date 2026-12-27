@@ -37,6 +37,17 @@ class Transition:
     final_value: torch.Tensor | None = None
 
 
+@dataclass(slots=True)
+class RolloutBatch:
+    """Minibatch of flattened rollout transitions."""
+
+    states: torch.Tensor
+    actions: torch.Tensor
+    log_probs: torch.Tensor
+    advantages: torch.Tensor
+    returns: torch.Tensor
+
+
 class RolloutBuffer:
     """Rollout buffer for storing trajectories."""
 
@@ -59,33 +70,72 @@ class RolloutBuffer:
 
         """
         self.buffer_size: int = buffer_size
+        self.state_dim: int = state_dim
+        self.action_dim: int = action_dim
         self.num_envs: int = num_envs
         self.device: torch.device = device
         self.ptr: int = 0
 
         self.states: torch.Tensor = torch.zeros(
-            (buffer_size, num_envs, state_dim), device=device
+            (buffer_size, num_envs, state_dim), dtype=torch.float32, device=device
         )
         self.actions: torch.Tensor = torch.zeros(
-            (buffer_size, num_envs, action_dim), device=device
+            (buffer_size, num_envs, action_dim), dtype=torch.float32, device=device
         )
-        self.log_probs: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
-        self.rewards: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
+        self.log_probs: torch.Tensor = torch.zeros(
+            (buffer_size, num_envs), dtype=torch.float32, device=device
+        )
+        self.rewards: torch.Tensor = torch.zeros(
+            (buffer_size, num_envs), dtype=torch.float32, device=device
+        )
         self.terminated: torch.Tensor = torch.zeros(
-            buffer_size, num_envs, dtype=torch.bool, device=device
+            (buffer_size, num_envs), dtype=torch.bool, device=device
         )
         self.truncated: torch.Tensor = torch.zeros(
-            buffer_size, num_envs, dtype=torch.bool, device=device
+            (buffer_size, num_envs), dtype=torch.bool, device=device
         )
-        self.values: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
+        self.values: torch.Tensor = torch.zeros(
+            (buffer_size, num_envs), dtype=torch.float32, device=device
+        )
         self.final_values: torch.Tensor = torch.zeros(
-            buffer_size, num_envs, device=device
+            (buffer_size, num_envs), dtype=torch.float32, device=device
         )
 
         self.advantages: torch.Tensor = torch.zeros(
-            buffer_size, num_envs, device=device
+            (buffer_size, num_envs), dtype=torch.float32, device=device
         )
-        self.returns: torch.Tensor = torch.zeros(buffer_size, num_envs, device=device)
+        self.returns: torch.Tensor = torch.zeros(
+            (buffer_size, num_envs), dtype=torch.float32, device=device
+        )
+
+    @property
+    def is_full(self) -> bool:
+        """True if the buffer has reached capacity.
+
+        Returns:
+            True if the buffer has reached capacity; otherwise False.
+
+        """
+        return self.ptr >= self.buffer_size
+
+    def _prepare_tensor(
+        self,
+        tensor: torch.Tensor,
+        shape: tuple[int, ...],
+        dtype: torch.dtype = torch.float32,
+    ) -> torch.Tensor:
+        """Detach, move to buffer device, cast dtype, and reshape a tensor.
+
+        Args:
+            tensor: Input tensor to prepare.
+            shape: Target shape for the tensor.
+            dtype: Target data type for the tensor.
+
+        Returns:
+            Detached, reshaped tensor on the buffer device with the target dtype.
+
+        """
+        return tensor.detach().to(self.device, dtype=dtype).reshape(shape)
 
     def add(self, transition: Transition) -> None:
         """Add a transition to the buffer.
@@ -97,28 +147,33 @@ class RolloutBuffer:
             IndexError: If the buffer is full and cannot accommodate more transitions.
 
         """
-        if self.ptr >= self.buffer_size:
+        if self.is_full:
             msg: str = (
                 f"Rollout buffer is full. Current pointer: {self.ptr}, "
                 f"buffer size: {self.buffer_size}."
             )
             raise IndexError(msg)
 
-        self.states[self.ptr] = transition.state.detach().to(self.device)
-        self.actions[self.ptr] = transition.action.detach().to(self.device)
-        self.log_probs[self.ptr] = transition.log_prob.detach().to(self.device)
-        self.rewards[self.ptr] = transition.reward.detach().to(self.device)
-        self.terminated[self.ptr] = transition.terminated.detach().to(
-            self.device, dtype=torch.bool
+        env_shape = (self.num_envs,)
+        self.states[self.ptr] = self._prepare_tensor(
+            transition.state, (self.num_envs, self.state_dim)
         )
-        self.truncated[self.ptr] = transition.truncated.detach().to(
-            self.device, dtype=torch.bool
+        self.actions[self.ptr] = self._prepare_tensor(
+            transition.action, (self.num_envs, self.action_dim)
         )
-        self.values[self.ptr] = transition.value.detach().to(self.device)
+        self.log_probs[self.ptr] = self._prepare_tensor(transition.log_prob, env_shape)
+        self.rewards[self.ptr] = self._prepare_tensor(transition.reward, env_shape)
+        self.terminated[self.ptr] = self._prepare_tensor(
+            transition.terminated, env_shape, dtype=torch.bool
+        )
+        self.truncated[self.ptr] = self._prepare_tensor(
+            transition.truncated, env_shape, dtype=torch.bool
+        )
+        self.values[self.ptr] = self._prepare_tensor(transition.value, env_shape)
 
         if transition.final_value is not None:
-            self.final_values[self.ptr] = transition.final_value.detach().to(
-                self.device
+            self.final_values[self.ptr] = self._prepare_tensor(
+                transition.final_value, env_shape
             )
         else:
             self.final_values[self.ptr].zero_()
@@ -143,8 +198,10 @@ class RolloutBuffer:
         if self.ptr == 0:
             return
 
-        last_value = last_value.detach().to(self.device)
-        last_advantage = torch.zeros(self.num_envs, device=self.device)
+        last_value = self._prepare_tensor(last_value, (self.num_envs,))
+        last_advantage = torch.zeros(
+            self.num_envs, dtype=torch.float32, device=self.device
+        )
 
         for step in reversed(range(self.ptr)):
             episode_end = torch.logical_or(
@@ -174,11 +231,7 @@ class RolloutBuffer:
 
         self.returns[: self.ptr] = self.advantages[: self.ptr] + self.values[: self.ptr]
 
-    def get_batches(
-        self, minibatch_size: int
-    ) -> Iterator[
-        tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
-    ]:
+    def get_batches(self, minibatch_size: int) -> Iterator[RolloutBatch]:
         """Yield batches of transitions from the buffer.
 
         Args:
@@ -187,24 +240,35 @@ class RolloutBuffer:
         Yields:
             Minibatches of transitions.
 
+        Raises:
+            ValueError: If minibatch_size is less than 1.
+
         """
+        if minibatch_size <= 0:
+            msg = f"minibatch_size must be positive, got {minibatch_size}."
+            raise ValueError(msg)
+
         total_samples: int = self.ptr * self.num_envs
         indices: torch.Tensor = torch.randperm(total_samples, device=self.device)
 
-        states: torch.Tensor = self.states[: self.ptr].reshape(total_samples, -1)
-        actions: torch.Tensor = self.actions[: self.ptr].reshape(total_samples, -1)
+        states: torch.Tensor = self.states[: self.ptr].reshape(
+            total_samples, self.state_dim)
+        actions: torch.Tensor = self.actions[: self.ptr].reshape(
+            total_samples,
+            self.action_dim,
+            )
         log_probs: torch.Tensor = self.log_probs[: self.ptr].reshape(total_samples)
         advantages: torch.Tensor = self.advantages[: self.ptr].reshape(total_samples)
         returns: torch.Tensor = self.returns[: self.ptr].reshape(total_samples)
 
         for start in range(0, total_samples, minibatch_size):
-            batch_idx: torch.Tensor = indices[start : start + minibatch_size]
-            yield (
-                states[batch_idx],
-                actions[batch_idx],
-                log_probs[batch_idx],
-                advantages[batch_idx],
-                returns[batch_idx],
+            batch_idx: torch.Tensor = indices[start: start + minibatch_size]
+            yield RolloutBatch(
+                states=states[batch_idx],
+                actions=actions[batch_idx],
+                log_probs=log_probs[batch_idx],
+                advantages=advantages[batch_idx],
+                returns=returns[batch_idx],
             )
 
     def reset(self) -> None:
