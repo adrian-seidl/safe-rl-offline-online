@@ -231,6 +231,16 @@ class RolloutBuffer:
 
         self.returns[: self.ptr] = self.advantages[: self.ptr] + self.values[: self.ptr]
 
+    def normalize_advantages(self) -> None:
+        """Normalize stored advantages to zero mean and unit variance."""
+        if self.ptr == 0:
+            return
+        advantages: torch.Tensor = self.advantages[: self.ptr]
+        if advantages.numel() > 1:
+            self.advantages[: self.ptr] = (advantages - advantages.mean()) / (
+                advantages.std() + 1e-8
+            )
+
     def get_batches(self, minibatch_size: int) -> Iterator[RolloutBatch]:
         """Yield batches of transitions from the buffer.
 
@@ -252,17 +262,18 @@ class RolloutBuffer:
         indices: torch.Tensor = torch.randperm(total_samples, device=self.device)
 
         states: torch.Tensor = self.states[: self.ptr].reshape(
-            total_samples, self.state_dim)
+            total_samples, self.state_dim
+        )
         actions: torch.Tensor = self.actions[: self.ptr].reshape(
             total_samples,
             self.action_dim,
-            )
+        )
         log_probs: torch.Tensor = self.log_probs[: self.ptr].reshape(total_samples)
         advantages: torch.Tensor = self.advantages[: self.ptr].reshape(total_samples)
         returns: torch.Tensor = self.returns[: self.ptr].reshape(total_samples)
 
         for start in range(0, total_samples, minibatch_size):
-            batch_idx: torch.Tensor = indices[start: start + minibatch_size]
+            batch_idx: torch.Tensor = indices[start : start + minibatch_size]
             yield RolloutBatch(
                 states=states[batch_idx],
                 actions=actions[batch_idx],

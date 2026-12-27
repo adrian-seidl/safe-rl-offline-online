@@ -10,6 +10,8 @@ from torch import nn, optim
 from .networks import GaussianActor, ValueNetwork
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from .buffers import RolloutBatch, RolloutBuffer
 
 
@@ -18,12 +20,18 @@ class PPOConfig:
     """Configuration for PPO agent."""
 
     hidden_dim: int = 64
+    log_std_bounds: tuple[float, float] = (-5.0, 2.0)
+
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+
     lr: float = 3e-4
     update_epochs: int = 10
     minibatch_size: int = 64
+    max_grad_norm: float = 0.5
+
     clip_epsilon: float = 0.2
     entropy_coef: float = 0.0
-    max_grad_norm: float = 0.5
     target_kl: float | None = None
 
 
@@ -53,6 +61,7 @@ class PPO:
             state_dim=state_dim,
             action_dim=action_dim,
             hidden_dim=self.config.hidden_dim,
+            log_std_bounds=self.config.log_std_bounds,
         ).to(device)
         self.critic: ValueNetwork = ValueNetwork(
             state_dim=state_dim,
@@ -101,11 +110,16 @@ class PPO:
         state = state.to(device=self.device, dtype=torch.float32)
         return self.critic(state)
 
-    def update(self, buffer: RolloutBuffer) -> dict[str, float]:
+    def update(
+        self,
+        buffer: RolloutBuffer,
+        last_value: torch.Tensor,
+    ) -> dict[str, float]:
         """Update the actor and critic networks using the collected experiences.
 
         Args:
             buffer: Rollout buffer containing collected experiences.
+            last_value: Value estimate for the state after the last rollout step.
 
         Returns:
             Dictionary containing the updated metrics.
@@ -113,6 +127,11 @@ class PPO:
         """
         if buffer.ptr == 0:
             return {}
+
+        buffer.compute_returns_and_advantages(
+            last_value, gamma=self.config.gamma, gae_lambda=self.config.gae_lambda
+        )
+        buffer.normalize_advantages()
 
         total_samples: int = buffer.ptr * buffer.num_envs
         expected_batches: int = (
@@ -172,7 +191,9 @@ class PPO:
             )
         )
         self._step_optimizer(
-            self.actor_optimizer, actor_loss, list(self.actor.parameters())
+            self.actor_optimizer,
+            actor_loss,
+            self.actor.parameters(),
         )
         value_loss: torch.Tensor = self._compute_critic_loss(
             batch.states, batch.returns
@@ -180,7 +201,7 @@ class PPO:
         self._step_optimizer(
             self.critic_optimizer,
             value_loss,
-            list(self.critic.parameters()),
+            self.critic.parameters(),
         )
 
         return {
@@ -213,22 +234,16 @@ class PPO:
         new_log_probs, entropy_per_sample = self.actor.evaluate_actions(states, actions)
         entropy: torch.Tensor = entropy_per_sample.mean()
 
-        normalized_advantages: torch.Tensor = (
-            (advantages - advantages.mean()) / (advantages.std() + 1e-8)
-            if advantages.numel() > 1
-            else advantages
-        )
-
         log_ratio: torch.Tensor = new_log_probs - old_log_probs
         ratio: torch.Tensor = torch.exp(log_ratio)
-        surrogate_1: torch.Tensor = ratio * normalized_advantages
+        surrogate_1: torch.Tensor = ratio * advantages
         surrogate_2: torch.Tensor = (
             torch.clamp(
                 ratio,
                 min=1.0 - self.config.clip_epsilon,
                 max=1.0 + self.config.clip_epsilon,
             )
-            * normalized_advantages
+            * advantages
         )
         policy_loss: torch.Tensor = -torch.min(surrogate_1, surrogate_2).mean()
         actor_loss: torch.Tensor = policy_loss - self.config.entropy_coef * entropy
@@ -266,7 +281,7 @@ class PPO:
         self,
         optimizer: optim.Optimizer,
         loss: torch.Tensor,
-        parameters: list[nn.Parameter],
+        parameters: Iterable[nn.Parameter],
     ) -> None:
         """Backpropagate loss, clip gradients, and step the optimizer.
 
