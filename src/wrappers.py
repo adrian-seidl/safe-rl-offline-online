@@ -11,9 +11,7 @@ import torch
 class TorchVecEnvWrapper(gym.vector.VectorWrapper):
     """Wrap a Gymnasium VectorEnv to accept and return Pytorch tensors."""
 
-    def __init__(
-        self, env: gym.vector.VectorEnv, device: torch.device
-    ) -> None:
+    def __init__(self, env: gym.vector.VectorEnv, device: torch.device) -> None:
         """Initialize the Gymnasium VectorEnv wrapper.
 
         Args:
@@ -61,13 +59,7 @@ class TorchVecEnvWrapper(gym.vector.VectorWrapper):
 
     def step(
         self, actions: torch.Tensor
-    ) -> tuple[
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        dict[str, Any]
-    ]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]:
         """Step all environments with a tensor of actions.
 
         Args:
