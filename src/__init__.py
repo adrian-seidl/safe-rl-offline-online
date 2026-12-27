@@ -3,7 +3,7 @@
 
 from .buffers import RolloutBuffer, Transition
 from .ppo import PPO, PPOConfig
-from .runner import TrainConfig, evaluate, train
+from .runner import TrainConfig, evaluate, render_eval, train
 from .wrappers import TorchVecEnvWrapper, make_env
 
 __all__ = [
@@ -15,5 +15,6 @@ __all__ = [
     "Transition",
     "evaluate",
     "make_env",
-    "train"
+    "render_eval",
+    "train",
 ]

@@ -1,10 +1,13 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """On-policy training, evaluation, and checkpoint utilities."""
+
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import gymnasium as gym
+import numpy as np
 import polars as pl
 import torch
 
@@ -12,8 +15,6 @@ from .buffers import RolloutBuffer, Transition
 from .wrappers import make_env
 
 if TYPE_CHECKING:
-    import gymnasium as gym
-
     from .ppo import PPO
     from .wrappers import TorchVecEnvWrapper
 
@@ -187,10 +188,10 @@ def _collect_rollout(
         next_obs, reward, terminated, truncated, info = env.step(action)
 
         final_value: torch.Tensor | None = (
-                agent.get_value(info["final_obs_tensor"])
-                if truncated.any() and "final_obs_tensor" in info
-                else None
-            )
+            agent.get_value(info["final_obs_tensor"])
+            if truncated.any() and "final_obs_tensor" in info
+            else None
+        )
 
         buffer.add(
             Transition(
@@ -274,9 +275,7 @@ def train(
     recent_lengths: list[int] = []
 
     for update in range(start_update, total_updates + 1):
-        obs, ep_returns, ep_lengths = _collect_rollout(
-            cfg, env, agent, buffer, obs
-        )
+        obs, ep_returns, ep_lengths = _collect_rollout(cfg, env, agent, buffer, obs)
         recent_returns.extend(ep_returns)
         recent_lengths.extend(ep_lengths)
         global_step += cfg.buffer_size * cfg.num_envs
@@ -357,3 +356,42 @@ def evaluate(
         "return": eval_returns,
         "length": eval_lengths,
     })
+
+
+def render_eval(
+    cfg: TrainConfig,
+    train_norm_obs: gym.wrappers.vector.NormalizeObservation,
+    agent: PPO,
+    device: torch.device,
+    num_episodes: int = 3,
+) -> None:
+    """Render deterministic evaluation episodes in MuJoCo's interactive viewer.
+
+    Args:
+        cfg: Training configuration dataclass specifying environment and episodes.
+        train_norm_obs: Training observation normalizer providing frozen stats.
+        agent: Trained PPO agent to evaluate.
+        device: Target PyTorch device for environment tensors.
+        num_episodes: Number of episodes to render.
+
+    """
+    env = gym.make(cfg.env_id, render_mode="human")
+    obs_mean: np.ndarray = train_norm_obs.obs_rms.mean
+    obs_var: np.ndarray = train_norm_obs.obs_rms.var
+    eps: float = 1e-8
+
+    for ep in range(num_episodes):
+        obs, _ = env.reset(seed=cfg.seed + 200 + ep)
+        done: bool = False
+        while not done:
+            norm_obs: np.ndarray = (obs - obs_mean) / np.sqrt(obs_var + eps)
+            obs_tensor: torch.Tensor = torch.tensor(
+                norm_obs, dtype=torch.float32, device=device
+            ).unsqueeze(0)
+            action, _, _ = agent.get_action(obs_tensor, deterministic=True)
+            np_action: np.ndarray = action.squeeze(0).cpu().numpy()
+
+            obs, _, terminated, truncated, _ = env.step(np_action)
+            done = bool(terminated or truncated)
+
+    env.close()
