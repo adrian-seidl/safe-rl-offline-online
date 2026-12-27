@@ -44,7 +44,7 @@ class PPO(BaseAgent):
         state_dim: int,
         action_dim: int,
         device: torch.device,
-        config: PPOConfig | None = None,
+        cfg: PPOConfig | None = None,
     ) -> None:
         """Initialize the PPO agent.
 
@@ -52,28 +52,28 @@ class PPO(BaseAgent):
             state_dim: Dimension of the state space.
             action_dim: Dimension of the action space.
             device: Device to run the networks on (CPU or GPU).
-            config: Configuration for PPO.
+            cfg: Configuration for PPO.
 
         """
         super().__init__(device)
-        self.config: PPOConfig = PPOConfig() if config is None else config
+        self.cfg: PPOConfig = PPOConfig() if cfg is None else cfg
 
         self.actor: GaussianActor = GaussianActor(
             state_dim=state_dim,
             action_dim=action_dim,
-            hidden_dim=self.config.hidden_dim,
-            log_std_bounds=self.config.log_std_bounds,
+            hidden_dim=self.cfg.hidden_dim,
+            log_std_bounds=self.cfg.log_std_bounds,
         ).to(device)
         self.critic: ValueNetwork = ValueNetwork(
             state_dim=state_dim,
-            hidden_dim=self.config.hidden_dim,
+            hidden_dim=self.cfg.hidden_dim,
         ).to(device)
 
         self.actor_optimizer: optim.Adam = optim.Adam(
-            self.actor.parameters(), lr=self.config.lr, eps=1e-5
+            self.actor.parameters(), lr=self.cfg.lr, eps=1e-5
         )
         self.critic_optimizer: optim.Adam = optim.Adam(
-            self.critic.parameters(), lr=self.config.lr, eps=1e-5
+            self.critic.parameters(), lr=self.cfg.lr, eps=1e-5
         )
 
     @torch.no_grad()
@@ -130,14 +130,14 @@ class PPO(BaseAgent):
             return {}
 
         buffer.compute_returns_and_advantages(
-            last_value, gamma=self.config.gamma, gae_lambda=self.config.gae_lambda
+            last_value, gamma=self.cfg.gamma, gae_lambda=self.cfg.gae_lambda
         )
         buffer.normalize_advantages()
 
         total_samples: int = buffer.ptr * buffer.num_envs
         expected_batches: int = (
-            total_samples + self.config.minibatch_size - 1
-        ) // self.config.minibatch_size
+            total_samples + self.cfg.minibatch_size - 1
+        ) // self.cfg.minibatch_size
 
         if expected_batches == 0:
             return {}
@@ -151,10 +151,10 @@ class PPO(BaseAgent):
         }
         num_updates: int = 0
 
-        for _ in range(self.config.update_epochs):
+        for _ in range(self.cfg.update_epochs):
             epoch_kl: float = 0.0
 
-            for batch in buffer.get_batches(minibatch_size=self.config.minibatch_size):
+            for batch in buffer.get_batches(minibatch_size=self.cfg.minibatch_size):
                 metrics: dict[str, float] = self._update_minibatch(batch)
                 for key, value in metrics.items():
                     totals[key] += value
@@ -162,8 +162,8 @@ class PPO(BaseAgent):
                 num_updates += 1
 
             if (
-                self.config.target_kl is not None
-                and (epoch_kl / expected_batches) > self.config.target_kl
+                self.cfg.target_kl is not None
+                and (epoch_kl / expected_batches) > self.cfg.target_kl
             ):
                 break
 
@@ -244,18 +244,18 @@ class PPO(BaseAgent):
         surrogate_2: torch.Tensor = (
             torch.clamp(
                 ratio,
-                min=1.0 - self.config.clip_epsilon,
-                max=1.0 + self.config.clip_epsilon,
+                min=1.0 - self.cfg.clip_epsilon,
+                max=1.0 + self.cfg.clip_epsilon,
             )
             * advantages
         )
         policy_loss: torch.Tensor = -torch.min(surrogate_1, surrogate_2).mean()
-        actor_loss: torch.Tensor = policy_loss - self.config.entropy_coef * entropy
+        actor_loss: torch.Tensor = policy_loss - self.cfg.entropy_coef * entropy
 
         with torch.no_grad():
             approx_kl: float = ((ratio - 1.0) - log_ratio).mean().item()
             clip_fraction: float = (
-                ((ratio - 1.0).abs() > self.config.clip_epsilon).float().mean().item()
+                ((ratio - 1.0).abs() > self.cfg.clip_epsilon).float().mean().item()
             )
 
         return (
@@ -297,7 +297,7 @@ class PPO(BaseAgent):
         """
         optimizer.zero_grad()
         loss.backward()
-        nn.utils.clip_grad_norm_(parameters, max_norm=self.config.max_grad_norm)
+        nn.utils.clip_grad_norm_(parameters, max_norm=self.cfg.max_grad_norm)
         optimizer.step()
 
     def state_dict(self) -> dict[str, Any]:

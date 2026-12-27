@@ -22,7 +22,7 @@ class Transition:
         terminated: Boolean tensor indicating true environment termination.
         truncated: Boolean tensor indicating episode truncation (e.g., time limit).
         value: The value estimate of the state.
-        final_value: Optional value estimate of the pre-set next state for
+        final_value: Optional value estimate of the pre-reset next state for
             truncated steps.
 
     """
