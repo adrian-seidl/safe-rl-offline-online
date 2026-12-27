@@ -234,7 +234,9 @@ class PPO:
         new_log_probs, entropy_per_sample = self.actor.evaluate_actions(states, actions)
         entropy: torch.Tensor = entropy_per_sample.mean()
 
-        log_ratio: torch.Tensor = new_log_probs - old_log_probs
+        log_ratio: torch.Tensor = torch.clamp(
+            new_log_probs - old_log_probs, min=-20.0, max=20.0
+        )
         ratio: torch.Tensor = torch.exp(log_ratio)
         surrogate_1: torch.Tensor = ratio * advantages
         surrogate_2: torch.Tensor = (
