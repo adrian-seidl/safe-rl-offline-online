@@ -2,11 +2,12 @@
 """Proximal Policy Optimization (PPO) agent."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import nn, optim
 
+from .base import BaseAgent
 from .networks import GaussianActor, ValueNetwork
 
 if TYPE_CHECKING:
@@ -35,7 +36,7 @@ class PPOConfig:
     target_kl: float | None = None
 
 
-class PPO:
+class PPO(BaseAgent):
     """Proximal Policy Optimization (PPO) algorithm implementation."""
 
     def __init__(
@@ -54,8 +55,8 @@ class PPO:
             config: Configuration for PPO.
 
         """
+        super().__init__(device)
         self.config: PPOConfig = PPOConfig() if config is None else config
-        self.device: torch.device = device
 
         self.actor: GaussianActor = GaussianActor(
             state_dim=state_dim,
@@ -227,8 +228,9 @@ class PPO:
             old_log_probs: Log probabilities of the actions under the old policy.
             advantages: Advantage estimates for the actions.
 
+
         Returns:
-            Tuple of actor loss, policy loss, entropy, and approximate KL.
+            Tuple of actor loss, policy loss, entropy, approximate KL and clip fraction.
 
         """
         new_log_probs, entropy_per_sample = self.actor.evaluate_actions(states, actions)
@@ -297,3 +299,29 @@ class PPO:
         loss.backward()
         nn.utils.clip_grad_norm_(parameters, max_norm=self.config.max_grad_norm)
         optimizer.step()
+
+    def state_dict(self) -> dict[str, Any]:
+        """Return a dictionary containing all serializable agent state.
+
+        Returns:
+            Dictionary mapping state keys to serializable objects.
+
+        """
+        return {
+            "actor": self.actor.state_dict(),
+            "critic": self.critic.state_dict(),
+            "actor_optimizer": self.actor_optimizer.state_dict(),
+            "critic_optimizer": self.critic_optimizer.state_dict(),
+        }
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Restore agent state from a state dictionary.
+
+        Args:
+            state_dict: Dictionary containing all serializable agent state.
+
+        """
+        self.actor.load_state_dict(state_dict["actor"])
+        self.critic.load_state_dict(state_dict["critic"])
+        self.actor_optimizer.load_state_dict(state_dict["actor_optimizer"])
+        self.critic_optimizer.load_state_dict(state_dict["critic_optimizer"])

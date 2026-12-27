@@ -1,50 +1,12 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Neural network architectures for continuous-control RL."""
 
-from pathlib import Path
-
 import torch
 from torch import nn
 from torch.distributions import Normal
 
 
-class BaseNetwork(nn.Module):
-    """Base class for neural networks."""
-
-    def save(self, filename: str | Path) -> None:
-        """Save the model parameters to a file.
-
-        Args:
-            filename: Path to the file where the model parameters will be saved.
-
-        """
-        path: Path = Path(filename)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(self.state_dict(), path)
-
-    def load(
-        self,
-        filename: str | Path,
-        map_location: torch.device | None = None,
-    ) -> None:
-        """Load the model parameters from a file.
-
-        Args:
-            filename: Path to the file containing the saved model parameters.
-            map_location: Device to map the loaded parameters to.
-
-        """
-        target_device: torch.device = (
-            next(self.parameters()).device if map_location is None else map_location
-        )
-        state_dict: dict[str, torch.Tensor] = torch.load(
-            filename, map_location=target_device, weights_only=True
-        )
-        self.load_state_dict(state_dict)
-        self.to(target_device)
-
-
-class MLP(BaseNetwork):
+class MLP(nn.Module):
     """MLP backbone for actor and critic networks."""
 
     def __init__(
@@ -95,7 +57,7 @@ class MLP(BaseNetwork):
         return self.layer_3(h_2)
 
 
-class GaussianActor(BaseNetwork):
+class GaussianActor(nn.Module):
     """Diagonal Gaussian policy network."""
 
     def __init__(
