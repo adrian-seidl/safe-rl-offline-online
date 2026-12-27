@@ -8,3 +8,9 @@
 .ruff_cache/
 __pycache__/
 .ipynb_checkpoints/
+
+# Experiment outputs, model weights & datasets
+runs/
+*.pt
+*.pth
+*.parquet
