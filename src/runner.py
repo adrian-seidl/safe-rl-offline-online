@@ -324,7 +324,7 @@ def evaluate(
     agent: PPO,
     device: torch.device,
 ) -> pl.DataFrame:
-    """Run PPO training with optional checkpoint resume and Polars logging.
+    """Run deterministic policy evaluation using frozen observation statistics.
 
     Args:
         cfg: Training configuration dataclass specifying environment and episodes.
