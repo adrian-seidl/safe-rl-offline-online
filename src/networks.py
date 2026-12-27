@@ -65,7 +65,7 @@ class GaussianActor(nn.Module):
         state_dim: int,
         action_dim: int,
         hidden_dim: int = 64,
-        log_std_bounds: tuple[float, float] = (-20.0, 2.0),
+        log_std_bounds: tuple[float, float] = (-5.0, 2.0),
     ) -> None:
         """Initialize the diagonal Gaussian policy network.
 

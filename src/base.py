@@ -25,7 +25,7 @@ class BaseAgent(ABC):
         """Return a dictionary containing all serializable agent state.
 
         Returns:
-            Dictionary Mapping state keys to serializable objects.
+            Dictionary mapping state keys to serializable objects.
 
         """
 

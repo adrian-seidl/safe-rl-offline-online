@@ -44,7 +44,7 @@ class TorchVecEnvWrapper(gym.vector.VectorWrapper):
         seed: int | None = None,
         options: dict[str, Any] | None = None,
     ) -> tuple[torch.Tensor, dict[str, Any]]:
-        """Reset al environments and return initial observations as a tensor.
+        """Reset all environments and return initial observations as a tensor.
 
         Args:
             seed: Optional random seed(s) for resetting the environments.
@@ -66,7 +66,7 @@ class TorchVecEnvWrapper(gym.vector.VectorWrapper):
             actions: Actions taken by the environment.
 
         Returns:
-            Tuple of next_obs, rewards, terminated, truncated_tensors, and info.
+            Tuple of next_obs, rewards, terminated, truncated tensors, and info.
 
         """
         clipped_actions: torch.Tensor = torch.clamp(
@@ -107,3 +107,38 @@ class TorchVecEnvWrapper(gym.vector.VectorWrapper):
 
         """
         return torch.as_tensor(array, dtype=dtype, device=self.device)
+
+
+def make_env(
+    env_id: str,
+    num_envs: int,
+    device: torch.device,
+    *,
+    training: bool = True,
+) -> tuple[TorchVecEnvWrapper, gym.wrappers.vector.NormalizeObservation]:
+    """Create a normalized, PyTorch-wrapped Gymnasium vector environment.
+
+    Args:
+        env_id: Gymnasium environment identifier.
+        num_envs: Number of parallel vectorized environments.
+        device: Target PyTorch device for environment tensors.
+        training: Whether to normalize rewards and update observation stats.
+
+    Returns:
+        Tuple of the PyTorch-wrapped vector environment and observation normalizer.
+
+    """
+    raw_env: gym.vector.VectorEnv = gym.make_vec(
+        env_id, num_envs=num_envs, vectorization_mode="sync"
+    )
+    raw_env = gym.wrappers.vector.RecordEpisodeStatistics(raw_env)
+    norm_obs_env: gym.wrappers.vector.NormalizeObservation = (
+        gym.wrappers.vector.NormalizeObservation(raw_env)
+    )
+    if training:
+        norm_rew_env: gym.wrappers.vector.NormalizeReward = (
+            gym.wrappers.vector.NormalizeReward(norm_obs_env)
+        )
+        return TorchVecEnvWrapper(norm_rew_env, device=device), norm_obs_env
+    norm_obs_env.update_running_mean = False
+    return TorchVecEnvWrapper(norm_obs_env, device=device), norm_obs_env
