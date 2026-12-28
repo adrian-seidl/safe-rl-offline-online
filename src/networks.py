@@ -30,7 +30,7 @@ class MLP(nn.Module):
         in_dim: int = input_dim
 
         for h_dim in hidden_dims:
-            linear = nn.Linear(input_dim, h_dim)
+            linear = nn.Linear(in_dim, h_dim)
             self._init_layer(linear, std=2**0.5)
             layers.extend([linear, nn.LayerNorm(h_dim), nn.SiLU()])
             in_dim = h_dim

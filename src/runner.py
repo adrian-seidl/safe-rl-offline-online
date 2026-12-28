@@ -296,6 +296,7 @@ def _collect_rollout(
                 truncated=truncated,
                 value=value,
                 final_value=final_value,
+                valid=info.get("valid_mask"),
             )
         )
 

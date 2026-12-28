@@ -134,7 +134,9 @@ class PPO(BaseAgent):
         )
         buffer.normalize_advantages()
 
-        total_samples: int = buffer.ptr * buffer.num_envs
+        total_samples: int = int(buffer.valid[: buffer.ptr].sum().item())
+        if total_samples == 0:
+            return {}
 
         totals: dict[str, float] = {
             "policy_loss": 0.0,
