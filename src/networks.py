@@ -7,7 +7,13 @@ from torch.distributions import Normal
 
 
 class MLP(nn.Module):
-    """MLP backbone with LayerNorm and SiLU for continuous-control RL."""
+    """MLP backbone with LayerNorm and SiLU for continuous-control RL.
+
+    Attributes:
+        net: Sequential container of orthogonal-initialized linear, LayerNorm, and
+            SiLU layers.
+
+    """
 
     def __init__(
         self,
@@ -67,7 +73,15 @@ class MLP(nn.Module):
 
 
 class GaussianActor(nn.Module):
-    """Diagonal Gaussian policy network."""
+    """Diagonal Gaussian policy network.
+
+    Attributes:
+        backbone: MLP network predicting the Gaussian action mean.
+        log_std: Learnable state-independent log standard deviation parameter.
+        log_std_min: Lower bound for clamping log standard deviation.
+        log_std_max: Upper bound for clamping log standard deviation.
+
+    """
 
     def __init__(
         self,
@@ -150,7 +164,12 @@ class GaussianActor(nn.Module):
 
 
 class ValueNetwork(MLP):
-    """State-value critic network V(s)."""
+    """State-value critic network V(s).
+
+    Attributes:
+        net: Sequential MLP backbone inherited from MLP outputting scalar values.
+
+    """
 
     def __init__(
             self,

@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 class Transition:
     """Dataclass for storing a single transition in the rollout buffer.
 
-    Args:
+    Attributes:
         state: The state at the current time step.
         action: The action taken at the current time step.
         log_prob: The log probability of the action taken.
@@ -42,7 +42,16 @@ class Transition:
 
 @dataclass(slots=True)
 class RolloutBatch:
-    """Minibatch of flattened rollout transitions."""
+    """Minibatch of flattened rollout transitions.
+
+    Attributes:
+        states: Batch of observations.
+        actions: Batch of actions.
+        log_probs: Batch of action log probabilities.
+        advantages: Batch of GAE advantage estimates.
+        returns: Batch of returns.
+
+    """
 
     states: torch.Tensor
     actions: torch.Tensor
@@ -52,7 +61,28 @@ class RolloutBatch:
 
 
 class RolloutBuffer:
-    """Rollout buffer for storing trajectories."""
+    """Rollout buffer for storing trajectories.
+
+    Attributes:
+        buffer_size: Maximum number of steps per environment stored in the buffer.
+        state_dim: Dimension of the observation space.
+        action_dim: Dimension of the action space.
+        num_envs: Number of parallel vectorized environments.
+        device: PyTorch device storing the buffer tensors.
+        ptr: Current write pointer into the rollout buffer.
+        states: Stored observations.
+        actions: Stored actions.
+        log_probs: Stored action log probabilities.
+        rewards: Stored rewards.
+        terminated: Stored termination flags.
+        truncated: Stored truncation flags.
+        values: Stored state-value estimates.
+        final_values: Stored pre-reset next-state value estimates for truncated steps.
+        valid: Boolean mask of valid transitions (False on NEXT_STEP autoreset steps).
+        advantagesL Computed GAE advantage estimates.
+        returns: Computed target returns.
+
+    """
 
     def __init__(
         self,

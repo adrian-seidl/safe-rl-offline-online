@@ -9,7 +9,12 @@ import torch
 
 
 class BaseAgent(ABC):
-    """Abstract base class for RL agents with standardized checkpointing."""
+    """Abstract base class for RL agents with standardized checkpointing.
+
+    Attributes:
+        device: Device on which the agent's tensors and networks reside.
+
+    """
 
     def __init__(self, device: torch.device) -> None:
         """Initialize the base agent.

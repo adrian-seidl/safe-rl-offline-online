@@ -18,7 +18,22 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class PPOConfig:
-    """Configuration for PPO agent."""
+    """Configuration for PPO agent.
+
+    hidden_dims: Width of the hidden layers for actor and critic MLPs.
+    log_std_bounds: Minimum and maximum clipping bounds for log standard deviation.
+    gamma: Discount factor for future rewards.
+    gae_lambda: Smoothing parameter for Generalized Advantage Estimation (GAE).
+    lr: Initial Adam learning rate for actor and critic optimizers.
+    anneal_lr: Whether to linearly anneal the learning rate to zero over training.
+    update_epochs: Number of passes over the rollout buffer per update.
+    minibatch_size: Number of transitions per gradient update minibatch.
+    max_grad_norm: Maximum L2 norm for gradient clipping.
+    clip_epsilon: Surrogate objective clipping threshold.
+    entropy_coef: Weight of the policy entropy bonus in the actor loss.
+    target_kl: Optional KL divergence threshold for early-stopping update epochs.
+
+    """
 
     hidden_dims: tuple[int, ...] = (256, 256)
     log_std_bounds: tuple[float, float] = (-5.0, 2.0)
@@ -38,7 +53,16 @@ class PPOConfig:
 
 
 class PPO(BaseAgent):
-    """Proximal Policy Optimization (PPO) algorithm implementation."""
+    """Proximal Policy Optimization (PPO) algorithm implementation.
+
+    Attributes:
+        cfg: Hyperparameter configuration for the PPO agent.
+        actor: Diagonal Gaussian policy network.
+        critic: State-value function network V(s).
+        actor_optimizer: Adam optimizer for the actor parameters.
+        critic_optimizer: Adam optimizer for the critic parameters.
+
+    """
 
     def __init__(
         self,
@@ -88,9 +112,8 @@ class PPO(BaseAgent):
             deterministic: Whether to sample an action or take the mean.
 
         Returns:
-            Action sampled from the policy.
-            Log probability of the action.
-            State value estimated by the critic.
+            Tuple of the sampled action, action log probability, and state value
+                estimate.
 
         """
         state = state.to(device=self.device, dtype=torch.float32)
@@ -112,7 +135,7 @@ class PPO(BaseAgent):
         state = state.to(device=self.device, dtype=torch.float32)
         return self.critic(state)
 
-    def set_lr(self, progress_remaining: float) -> None:
+    def set_lr_progress(self, progress_remaining: float) -> None:
         """Linearly anneal actor and critic learning rates if enabled.
 
         Args:

@@ -11,7 +11,14 @@ if TYPE_CHECKING:
 
 
 class TorchVecEnvWrapper(gym.vector.VectorWrapper):
-    """Wrap a Gymnasium VectorEnv to accept and return Pytorch tensors."""
+    """Wrap a Gymnasium VectorEnv to accept and return Pytorch tensors.
+
+    Attributes:
+        device: Target PyTorch device for returned tensors.
+        action_low: Lower action bounds tensor on self.device.
+        action_high: Upper action bounds tensor on self.device.
+
+    """
 
     def __init__(self, env: gym.vector.VectorEnv, device: torch.device) -> None:
         """Initialize the Gymnasium VectorEnv wrapper.

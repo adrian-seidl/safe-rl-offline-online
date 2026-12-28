@@ -108,7 +108,7 @@ class _MetricsTracker:
 
     Attributes:
         train_metrics: List of per-update training metric dictionaries.
-        eval_metrics:  List of periodic deterministic evaluation DataFrames.
+        eval_metrics: List of periodic deterministic evaluation DataFrames.
         recent_returns: Bounded deque storing the most recent episode returns.
         recent_lengths: Bounded deque storing the most recent episode lengths.
 
@@ -355,7 +355,8 @@ def train(
         buffer: Pre-allocated rollout storage buffer.
 
     Returns:
-        Polars DataFrame containing per-update training metrics.
+        Tuple of per-update training metrics DataFrame and periodic evaluation
+            metrics DataFrame.
 
     """
     tracker = _MetricsTracker()
