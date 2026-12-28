@@ -36,7 +36,7 @@ class PPOConfig:
     """
 
     hidden_dims: tuple[int, ...] = (256, 256)
-    log_std_bounds: tuple[float, float] = (-5.0, 2.0)
+    log_std_bounds: tuple[float, float] = (-5.0, 0.0)
 
     gamma: float = 0.99
     gae_lambda: float = 0.95

@@ -38,7 +38,7 @@ class MLP(nn.Module):
         for h_dim in hidden_dims:
             linear = nn.Linear(in_dim, h_dim)
             self._init_layer(linear, std=2**0.5)
-            layers.extend([linear, nn.SiLU()])
+            layers.extend([linear, nn.LayerNorm(h_dim), nn.SiLU()])
             in_dim = h_dim
 
         out_layer = nn.Linear(in_dim, output_dim)
@@ -105,7 +105,7 @@ class GaussianActor(nn.Module):
             output_dim=action_dim,
             hidden_dims=hidden_dims,
         )
-        self.log_std: nn.Parameter = nn.Parameter(torch.zeros(action_dim))
+        self.log_std: nn.Parameter = nn.Parameter(torch.full((action_dim,), -0.5))
         self.log_std_min: float
         self.log_std_max: float
         self.log_std_min, self.log_std_max = log_std_bounds
