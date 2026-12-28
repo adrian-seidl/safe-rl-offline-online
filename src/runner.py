@@ -41,8 +41,8 @@ class TrainConfig:
     """
 
     env_id: str = "Hopper-v5"
-    num_envs: int = 1
-    buffer_size: int = 2048
+    num_envs: int = 8
+    buffer_size: int = 256
     total_timesteps: int = 1_000_000
     save_every: int = 25
     eval_every_steps: int = 20_000

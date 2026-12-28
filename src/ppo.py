@@ -33,7 +33,7 @@ class PPOConfig:
 
     clip_epsilon: float = 0.2
     entropy_coef: float = 0.0
-    target_kl: float | None = None
+    target_kl: float | None = 0.03
 
 
 class PPO(BaseAgent):
