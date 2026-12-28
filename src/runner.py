@@ -82,6 +82,26 @@ class TrainConfig:
         return self.run_dir / "env_stats.pt"
 
     @property
+    def best_ckpt_path(self) -> Path:
+        """Path to the best-performing serialized agent checkpoint.
+
+        Returns:
+            Path to the best PyTorch checkpoint file.
+
+        """
+        return self.run_dir / "best_ppo_agent.pt"
+
+    @property
+    def best_env_stats_path(self) -> Path:
+        """Path to the observation normalization stats for the best checkpoint.
+
+        Returns:
+            Path to the best observation statistics file.
+
+        """
+        return self.run_dir / "best_env_stats.pt"
+
+    @property
     def metrics_path(self) -> Path:
         """Path to the Parquet training metrics log.
 
@@ -102,7 +122,7 @@ class TrainConfig:
         return self.run_dir / "eval_metrics.parquet"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _MetricsTracker:
     """Track rolling episode statistics and per-update training/evaluation logs.
 
@@ -111,6 +131,7 @@ class _MetricsTracker:
         eval_metrics: List of periodic deterministic evaluation DataFrames.
         recent_returns: Bounded deque storing the most recent episode returns.
         recent_lengths: Bounded deque storing the most recent episode lengths.
+        best_eval_return: Highest mean deterministic evaluation return recorded so far.
 
     """
 
@@ -118,6 +139,7 @@ class _MetricsTracker:
     eval_metrics: list[pl.DataFrame] = field(default_factory=list)
     recent_returns: deque[float] = field(default_factory=lambda: deque(maxlen=20))
     recent_lengths: deque[int] = field(default_factory=lambda: deque(maxlen=20))
+    best_eval_return: float = float("-inf")
 
     def record_rollout(
         self,
@@ -164,6 +186,27 @@ class _MetricsTracker:
         self.train_metrics.append(row)
         return row
 
+    def record_eval(self, eval_df: pl.DataFrame) -> bool:
+        """Append an evaluation DataFrame and check if mean return sets a new best.
+
+        Args:
+            eval_df: Polars DataFrame containing per-episode evaluation metrics.
+
+        Returns:
+            True if the mean return exceeds best_eval_return; otherwise False.
+
+        """
+        self.eval_metrics.append(eval_df)
+        returns: list[float] = eval_df["return"].to_list()
+        if not returns:
+            return False
+
+        mean_return: float = sum(returns) / len(returns)
+        if mean_return > self.best_eval_return:
+            self.best_eval_return = mean_return
+            return True
+        return False
+
     def to_dataframes(self) -> tuple[pl.DataFrame, pl.DataFrame]:
         """Convert accumulated training and evaluation metrics into Polars DataFrames.
 
@@ -204,15 +247,7 @@ def _resume_training(
         msg = f"Cannot resume: missing checkpoint or metrics in {cfg.run_dir}"
         raise FileNotFoundError(msg)
 
-    agent.load(cfg.ckpt_path)
-
-    if cfg.env_stats_path.exists():
-        env_stats: dict[str, torch.Tensor] = torch.load(
-            cfg.env_stats_path, weights_only=True
-        )
-        norm_obs_env.obs_rms.mean = env_stats["obs_mean"].numpy()
-        norm_obs_env.obs_rms.var = env_stats["obs_var"].numpy()
-        norm_obs_env.obs_rms.count = float(env_stats["obs_count"])
+    load_checkpoint(cfg, norm_obs_env, agent, best=False)
 
     # noinspection bad-argument-type
     prev_df: pl.DataFrame = pl.read_parquet(cfg.metrics_path)
@@ -220,7 +255,14 @@ def _resume_training(
 
     if cfg.eval_metrics_path.exists():
         # noinspection bad-argument-type
-        tracker.eval_metrics.append(pl.read_parquet(cfg.eval_metrics_path))
+        prev_eval_df: pl.DataFrame = pl.read_parquet(cfg.eval_metrics_path)
+        tracker.eval_metrics.append(prev_eval_df)
+        grouped: pl.DataFrame = prev_eval_df.group_by("global_step").agg(
+            pl.col("return").mean()
+        )
+        step_means: list[float] = grouped["return"].to_list()
+        if step_means:
+            tracker.best_eval_return = max(step_means)
 
     start_update = int(prev_df["update"][-1]) + 1
     global_step = int(prev_df["global_step"][-1])
@@ -306,6 +348,69 @@ def _collect_rollout(
     return obs, ep_returns, ep_lengths
 
 
+def _save_agent_and_stats(
+    ckpt_path: Path,
+    env_stats_path: Path,
+    norm_obs_env: gym.wrappers.vector.NormalizeObservation,
+    agent: PPO,
+) -> None:
+    """Persist agent weights and observation normalization statistics.
+
+    Args:
+        ckpt_path: Path to checkpoint.
+        env_stats_path: Path to save stats to.
+        norm_obs_env: Observation normalization wrapper for saving/restoring stats.
+        agent: PPO agent instance to train.
+
+    """
+    agent.save(ckpt_path)
+    torch.save(
+        {
+            "obs_mean": torch.as_tensor(norm_obs_env.obs_rms.mean),
+            "obs_var": torch.as_tensor(norm_obs_env.obs_rms.var),
+            "obs_count": float(norm_obs_env.obs_rms.count),
+        },
+        env_stats_path
+    )
+
+
+def load_checkpoint(
+    cfg: TrainConfig,
+    norm_obs_env: gym.wrappers.vector.NormalizeObservation,
+    agent: PPO,
+    *,
+    best: bool = True,
+) -> None:
+    """Load saved agent weights and observation normalization statistics.
+
+    Args:
+        cfg: Training configuration dataclass.
+        norm_obs_env: Observation normalization wrapper for saving/restoring stats.
+        agent: PPO agent instance to train.
+        best: Whether to load the best checkpoint instead of the latest one.
+
+    Raises:
+        FileNotFoundError: If the target checkpoint file does not exist.
+
+    """
+    ckpt_path: Path = cfg.best_ckpt_path if best else cfg.ckpt_path
+    stats_path: Path = cfg.best_env_stats_path if best else cfg.env_stats_path
+
+    if not ckpt_path.exists():
+        msg = f"Checkpoint not found: {ckpt_path}"
+        raise FileNotFoundError(msg)
+
+    agent.load(ckpt_path)
+
+    if stats_path.exists():
+        env_stats: dict[str, torch.Tensor] = torch.load(
+            stats_path, weights_only=True
+        )
+        norm_obs_env.obs_rms.mean = env_stats["obs_mean"].numpy()
+        norm_obs_env.obs_rms.var = env_stats["obs_var"].numpy()
+        norm_obs_env.obs_rms.count = float(env_stats["obs_count"])
+
+
 def _save_checkpoint(
     cfg: TrainConfig,
     norm_obs_env: gym.wrappers.vector.NormalizeObservation,
@@ -321,15 +426,7 @@ def _save_checkpoint(
         tracker: Metrics tracker containing accumulated training and evaluation logs.
 
     """
-    agent.save(cfg.ckpt_path)
-    torch.save(
-        {
-            "obs_mean": torch.as_tensor(norm_obs_env.obs_rms.mean),
-            "obs_var": torch.as_tensor(norm_obs_env.obs_rms.var),
-            "obs_count": float(norm_obs_env.obs_rms.count),
-        },
-        cfg.env_stats_path,
-    )
+    _save_agent_and_stats(cfg.ckpt_path, cfg.env_stats_path, norm_obs_env, agent)
     train_df, eval_df = tracker.to_dataframes()
     # noinspection PyTypeChecker
     train_df.write_parquet(cfg.metrics_path)
@@ -399,7 +496,15 @@ def train(
             step_eval_df: pl.DataFrame = evaluate(
                 cfg, norm_obs_env, agent, agent.device
             ).with_columns(pl.lit(global_step).alias("global_step"))
-            tracker.eval_metrics.append(step_eval_df)
+
+            if tracker.record_eval(step_eval_df):
+                _save_agent_and_stats(
+                    cfg.best_ckpt_path,
+                    cfg.best_env_stats_path,
+                    norm_obs_env,
+                    agent,
+                )
+
             next_eval_step = (
                 (global_step // cfg.eval_every_steps) + 1
             ) * cfg.eval_every_steps
