@@ -1,13 +1,11 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Environment wrappers for bridging Gymnasium and Pytorch."""
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import gymnasium as gym
+import numpy as np
 import torch
-
-if TYPE_CHECKING:
-    import numpy as np
 
 
 class TorchVecEnvWrapper(gym.vector.VectorWrapper):
@@ -124,6 +122,7 @@ def make_env(
     device: torch.device,
     *,
     training: bool = True,
+    gamma: float = 0.99,
 ) -> tuple[TorchVecEnvWrapper, gym.wrappers.vector.NormalizeObservation]:
     """Create a normalized, PyTorch-wrapped Gymnasium vector environment.
 
@@ -132,6 +131,7 @@ def make_env(
         num_envs: Number of parallel vectorized environments.
         device: Target PyTorch device for environment tensors.
         training: Whether to normalize rewards and update observation stats.
+        gamma: Discount factor used for running return variance normalization.
 
     Returns:
         Tuple of the PyTorch-wrapped vector environment and observation normalizer.
@@ -146,10 +146,20 @@ def make_env(
     norm_obs_env: gym.wrappers.vector.NormalizeObservation = (
         gym.wrappers.vector.NormalizeObservation(raw_env)
     )
+    clipped_obs_env: gym.vector.VectorEnv = gym.wrappers.vector.TransformObservation(
+        norm_obs_env,
+        lambda obs: np.clip(obs, -10.0, 10.0),
+        norm_obs_env.observation_space,
+    )
     if training:
-        norm_rew_env: gym.wrappers.vector.NormalizeReward = (
-            gym.wrappers.vector.NormalizeReward(norm_obs_env)
+        norm_rew_env: gym.vector.VectorEnv = gym.wrappers.vector.NormalizeReward(
+            clipped_obs_env, gamma=gamma
         )
-        return TorchVecEnvWrapper(norm_rew_env, device=device), norm_obs_env
+        clipped_rew_env: gym.vector.VectorEnv = gym.wrappers.vector.TransformReward(
+            norm_rew_env,
+            lambda rew: np.clip(rew, -10.0, 10.0),
+        )
+        return TorchVecEnvWrapper(clipped_rew_env, device=device), norm_obs_env
+
     norm_obs_env.update_running_mean = False
-    return TorchVecEnvWrapper(norm_obs_env, device=device), norm_obs_env
+    return TorchVecEnvWrapper(clipped_obs_env, device=device), norm_obs_env
