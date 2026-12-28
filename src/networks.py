@@ -13,7 +13,7 @@ class MLP(nn.Module):
         self,
         input_dim: int,
         output_dim: int,
-        hidden_dims: tuple[int, ...] = (256, 256),
+        hidden_dims: tuple[int, ...],
         output_std: float = 0.01
     ) -> None:
         """Initialize the MLP backbone.
@@ -73,8 +73,8 @@ class GaussianActor(nn.Module):
         self,
         state_dim: int,
         action_dim: int,
-        hidden_dims: tuple[int, ...] = (256, 256),
-        log_std_bounds: tuple[float, float] = (-5.0, 2.0),
+        hidden_dims: tuple[int, ...],
+        log_std_bounds: tuple[float, float],
     ) -> None:
         """Initialize the diagonal Gaussian policy network.
 
@@ -153,7 +153,9 @@ class ValueNetwork(MLP):
     """State-value critic network V(s)."""
 
     def __init__(
-            self, state_dim: int, hidden_dims: tuple[int, ...] = (256, 256)
+            self,
+            state_dim: int,
+            hidden_dims: tuple[int, ...],
     ) -> None:
         """Initialize the state-value network.
 

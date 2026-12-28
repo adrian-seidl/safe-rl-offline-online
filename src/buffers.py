@@ -57,7 +57,7 @@ class RolloutBuffer:
         state_dim: int,
         action_dim: int,
         device: torch.device,
-        num_envs: int = 1,
+        num_envs: int,
     ) -> None:
         """Initialize the rollout buffer.
 
@@ -184,8 +184,8 @@ class RolloutBuffer:
         self,
         last_value: torch.Tensor,
         *,
-        gamma: float = 0.99,
-        gae_lambda: float = 0.95,
+        gamma: float,
+        gae_lambda: float,
     ) -> None:
         """Compute returns and advantages using GAE.
 
