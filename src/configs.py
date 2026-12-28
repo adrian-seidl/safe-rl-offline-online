@@ -123,9 +123,11 @@ class TrainConfig:
         save_every: Update interval for saving checkpoints and metrics.
         eval_every_steps: Timestep interval for periodic deterministic evaluation.
         eval_episodes: Number of episodes used during deterministic evaluation.
+        test_episodes: Number of episodes used during final test evaluation.
         render_episodes: Number of episodes rendered in interactive evaluation.
         seed: Base random seed for environment resets.
         eval_seed_offset: Seed offset applied during interactive evaluation.
+        test_seed_offset: Seed offset applied during final test evaluation.
         render_seed_offset: Seed offset applied during interactive rendering.
         resume: Whether to resume training from an existing checkpoint.
         run_root: Root directory for storing run outputs.
@@ -139,9 +141,11 @@ class TrainConfig:
     save_every: int = 25
     eval_every_steps: int = 20_000
     eval_episodes: int = 10
+    test_episodes: int = 20
     render_episodes: int = 3
     seed: int = 42
     eval_seed_offset: int = 100
+    test_seed_offset: int = 400
     render_seed_offset: int = 200
     resume: bool = False
     run_root: Path = Path("runs")
