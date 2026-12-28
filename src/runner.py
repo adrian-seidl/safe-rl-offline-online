@@ -41,8 +41,8 @@ class TrainConfig:
     """
 
     env_id: str = "Hopper-v5"
-    num_envs: int = 8
-    buffer_size: int = 256
+    num_envs: int = 16
+    buffer_size: int = 128
     total_timesteps: int = 1_000_000
     save_every: int = 25
     eval_every_steps: int = 20_000
@@ -324,9 +324,7 @@ def _collect_rollout(
         action, log_prob, value = agent.get_action(obs)
         next_obs, reward, terminated, truncated, info = env.step(action)
 
-        final_value: torch.Tensor | None = (
-            agent.get_value(next_obs) if truncated.any() else None
-        )
+        final_value: torch.Tensor = agent.get_value(next_obs)
 
         buffer.add(
             Transition(

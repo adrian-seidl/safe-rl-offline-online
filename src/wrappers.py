@@ -140,7 +140,7 @@ def make_env(
     raw_env: gym.vector.VectorEnv = gym.make_vec(
         env_id,
         num_envs=num_envs,
-        vectorization_mode="sync",
+        vectorization_mode="async" if training else "sync",
     )
     raw_env = gym.wrappers.vector.RecordEpisodeStatistics(raw_env)
     norm_obs_env: gym.wrappers.vector.NormalizeObservation = (
