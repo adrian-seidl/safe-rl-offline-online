@@ -131,6 +131,22 @@ class TrainConfig:
 
 
 @dataclass(slots=True)
+class _RolloutStats:
+    """Episode returns, lengths, and costs collected during a single rollout.
+
+    Attributes:
+        returns: Completed episode returns.
+        lengths: Completed episode lengths.
+        costs: Completed episode cumulative costs.
+
+    """
+
+    returns: list[float] = field(default_factory=list)
+    lengths: list[int] = field(default_factory=list)
+    costs: list[float] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class _MetricsTracker:
     """Track rolling episode statistics and per-update training/evaluation logs.
 
@@ -165,9 +181,7 @@ class _MetricsTracker:
         self,
         update: int,
         global_step: int,
-        ep_returns: list[float],
-        ep_lengths: list[int],
-        ep_costs: list[float],
+        stats: _RolloutStats,
         update_metrics: dict[str, float],
     ) -> dict[str, float | int]:
         """Update rolling episode stats and append a training metrics row.
@@ -175,18 +189,16 @@ class _MetricsTracker:
         Args:
             update: Current policy update index.
             global_step: Total environment interaction steps completed so far.
-            ep_returns: Episode returns completed during the current rollout.
-            ep_lengths: Episode lengths completed during the current rollout.
-            ep_costs: Episode costs completed during the current rollout.
+            stats: Episode returns, lengths, and costs from the rollout.
             update_metrics: Dictionary of scalar loss and diagnostic metrics.
 
         Returns:
             Dictionary representing the newly recorded training metrics row.
 
         """
-        self.recent_returns.extend(ep_returns)
-        self.recent_lengths.extend(ep_lengths)
-        self.recent_costs.extend(ep_costs)
+        self.recent_returns.extend(stats.returns)
+        self.recent_lengths.extend(stats.lengths)
+        self.recent_costs.extend(stats.costs)
 
         mean_return: float = (
             sum(self.recent_returns) / len(self.recent_returns)
@@ -307,17 +319,13 @@ def _resume_training(
 
 def _record_episode_stats(
     info: dict[str, Any],
-    ep_returns: list[float],
-    ep_lengths: list[int],
-    ep_costs: list[float],
+    stats: _RolloutStats
 ) -> None:
     """Append completed episode returns and lengths from a step info dict.
 
     Args:
         info: Step info dictionary returned by the vectorized environment.
-        ep_returns: List to append completed episode returns to.
-        ep_lengths: List to append completed episode lengths to.
-        ep_costs: List to append completed episode costs to.
+        stats: Rollout statistics accumulator to append completed episodes to.
 
     """
     if "episode" not in info:
@@ -335,9 +343,9 @@ def _record_episode_stats(
         costs_arr[done_mask],
         strict=True,
     ):
-        ep_returns.append(float(ep_ret))
-        ep_lengths.append(int(ep_len))
-        ep_costs.append(float(ep_cost))
+        stats.returns.append(float(ep_ret))
+        stats.lengths.append(int(ep_len))
+        stats.costs.append(float(ep_cost))
 
 
 def _collect_rollout(
@@ -346,7 +354,7 @@ def _collect_rollout(
     agent: PPO,
     buffer: RolloutBuffer,
     obs: torch.Tensor,
-) -> tuple[torch.Tensor, list[float], list[int], list[float]]:
+) -> tuple[torch.Tensor, _RolloutStats]:
     """Collect one buffer of rollout transitions and record episode statistics.
 
     Args:
@@ -362,9 +370,7 @@ def _collect_rollout(
 
     """
     buffer.reset()
-    ep_returns: list[float] = []
-    ep_lengths: list[int] = []
-    ep_costs: list[float] = []
+    stats = _RolloutStats()
 
     for _ in range(cfg.buffer_size):
         action, log_prob, value = agent.get_action(obs)
@@ -386,10 +392,10 @@ def _collect_rollout(
             )
         )
 
-        _record_episode_stats(info, ep_returns, ep_lengths, ep_costs)
+        _record_episode_stats(info, stats)
         obs = next_obs
 
-    return obs, ep_returns, ep_lengths, ep_costs
+    return obs, stats
 
 
 def _save_agent_and_stats(
@@ -517,18 +523,14 @@ def train(
     obs, _ = env.reset(seed=cfg.seed + start_update)
 
     for update in range(start_update, total_updates + 1):
-        obs, ep_returns, ep_lengths, ep_costs = _collect_rollout(
-            cfg, env, agent, buffer, obs
-        )
+        obs, stats = _collect_rollout(cfg, env, agent, buffer, obs)
         global_step += batch_size
         agent.global_step = global_step
         agent.set_lr_progress(1.0 - (update - 1) / total_updates)
         row = tracker.record_rollout(
             update=update,
             global_step=global_step,
-            ep_returns=ep_returns,
-            ep_lengths=ep_lengths,
-            ep_costs=ep_costs,
+            stats=stats,
             update_metrics=agent.update(buffer, agent.get_value(obs)),
         )
         is_last_update: bool = update >= total_updates
@@ -594,23 +596,21 @@ def evaluate(
     eval_norm_obs.obs_rms = train_norm_obs.obs_rms
 
     eval_obs, _ = eval_env.reset(seed=cfg.seed + cfg.eval_seed_offset)
-    eval_returns: list[float] = []
-    eval_lengths: list[int] = []
-    eval_costs: list[float] = []
+    eval_stats = _RolloutStats()
 
-    while len(eval_returns) < cfg.eval_episodes:
+    while len(eval_stats.returns) < cfg.eval_episodes:
         eval_action, _, _ = agent.get_action(eval_obs, deterministic=True)
         eval_obs, _, _, _, eval_info = eval_env.step(eval_action)
 
-        _record_episode_stats(eval_info, eval_returns, eval_lengths, eval_costs)
+        _record_episode_stats(eval_info, eval_stats)
 
     eval_env.close()
     return pl.DataFrame({
-        "episode": list(range(1, len(eval_returns) + 1)),
-        "return": eval_returns,
-        "cost": eval_costs,
-        "violation": [c > cfg.env.cost_limit for c in eval_costs],
-        "length": eval_lengths,
+        "episode": list(range(1, len(eval_stats.returns) + 1)),
+        "return": eval_stats.returns,
+        "cost": eval_stats.costs,
+        "violation": [c > cfg.env.cost_limit for c in eval_stats.costs],
+        "length": eval_stats.lengths,
     })
 
 

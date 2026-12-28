@@ -1,9 +1,43 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Neural network architectures for continuous-control RL."""
 
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 from torch.distributions import Normal
+
+
+@dataclass(frozen=True, slots=True)
+class MLPConfig:
+    """Architecture and initialization configuration for an MLP backbone.
+
+    Attributes:
+        hidden_dims: Width of each hidden layer.
+        hidden_std: Orthogonal weight gain for hidden layers.
+        output_std: Orthogonal weight gain for output layer.
+
+    """
+
+    hidden_dims: tuple[int, ...] = (256, 256)
+    hidden_std: float = 2**0.5
+    output_std: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class ActorConfig(MLPConfig):
+    """Architecture and distribution configuration for a Gaussian actor.
+
+    Attributes:
+        output_std: Orthogonal weight gain for the actor mean output layer.
+        init_log_std: Initial value for the learnable log standard deviation.
+        log_std_bounds: Minimum and maximum clipping bounds for log standard deviation.
+
+    """
+
+    output_std: float = 0.01
+    init_log_std: float = -0.5
+    log_std_bounds: tuple[float, float] = (-5.0, 0.0)
 
 
 class MLP(nn.Module):
@@ -19,32 +53,28 @@ class MLP(nn.Module):
         self,
         input_dim: int,
         output_dim: int,
-        hidden_dims: tuple[int, ...],
-        hidden_std: float,
-        output_std: float,
+        cfg: MLPConfig,
     ) -> None:
         """Initialize the MLP backbone.
 
         Args:
             input_dim: Dimension of the input features.
             output_dim: Dimension of the output features.
-            hidden_dims: Dimension of the hidden layers.
-            hidden_std: Orthogonal gain for the hidden layer weights.
-            output_std: Orthogonal gain for the output layer weights.
+            cfg: Architecture and initialization configuration.
 
         """
         super().__init__()
         layers: list[nn.Module] = []
         in_dim: int = input_dim
 
-        for h_dim in hidden_dims:
+        for h_dim in cfg.hidden_dims:
             linear = nn.Linear(in_dim, h_dim)
-            self._init_layer(linear, std=hidden_std)
+            self._init_layer(linear, std=cfg.hidden_std)
             layers.extend([linear, nn.LayerNorm(h_dim), nn.SiLU()])
             in_dim = h_dim
 
         out_layer = nn.Linear(in_dim, output_dim)
-        self._init_layer(out_layer, std=output_std)
+        self._init_layer(out_layer, std=cfg.output_std)
         layers.append(out_layer)
 
         self.net: nn.Sequential = nn.Sequential(*layers)
@@ -89,38 +119,28 @@ class GaussianActor(nn.Module):
         self,
         state_dim: int,
         action_dim: int,
-        hidden_dims: tuple[int, ...],
-        log_std_bounds: tuple[float, float],
-        init_log_std: float,
-        hidden_std: float,
-        output_std: float,
+        cfg: ActorConfig,
     ) -> None:
         """Initialize the diagonal Gaussian policy network.
 
         Args:
             state_dim: Dimension of the input features.
             action_dim: Dimension of the action space.
-            hidden_dims: Dimension of the hidden layers.
-            log_std_bounds: Log standard deviation bounds.
-            init_log_std: Initial value for the learnable log standard deviation.
-            hidden_std: Orthogonal gain for hidden layer weights.
-            output_std: Orthogonal gain for output layer weights.
+            cfg: Actor network and distribution configuration.
 
         """
         super().__init__()
         self.backbone: MLP = MLP(
             input_dim=state_dim,
             output_dim=action_dim,
-            hidden_dims=hidden_dims,
-            hidden_std=hidden_std,
-            output_std=output_std,
+            cfg=cfg,
         )
         self.log_std: nn.Parameter = nn.Parameter(
-            torch.full((action_dim,), init_log_std)
+            torch.full((action_dim,), cfg.init_log_std)
         )
         self.log_std_min: float
         self.log_std_max: float
-        self.log_std_min, self.log_std_max = log_std_bounds
+        self.log_std_min, self.log_std_max = cfg.log_std_bounds
 
     def distribution(self, state: torch.Tensor) -> Normal:
         """Construct the Gaussian distribution for a given state.
@@ -186,25 +206,19 @@ class ValueNetwork(MLP):
     def __init__(
             self,
             state_dim: int,
-            hidden_dims: tuple[int, ...],
-            hidden_std: float,
-            output_std: float
+            cfg: MLPConfig,
     ) -> None:
         """Initialize the state-value network.
 
         Args:
             state_dim: Dimension of the input features.
-            hidden_dims: Dimension of the hidden layers.
-            hidden_std: Orthogonal gain for hidden layer weights.
-            output_std: Orthogonal gain for output layer weights.
+            cfg: Critic MLP architecture and initialization configuration.
 
         """
         super().__init__(
             input_dim=state_dim,
             output_dim=1,
-            hidden_dims=hidden_dims,
-            hidden_std=hidden_std,
-            output_std=output_std,
+            cfg=cfg,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
