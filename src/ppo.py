@@ -27,6 +27,7 @@ class PPOConfig:
     gae_lambda: float = 0.95
 
     lr: float = 3e-4
+    anneal_lr: bool = True
     update_epochs: int = 10
     minibatch_size: int = 64
     max_grad_norm: float = 0.5
@@ -110,6 +111,20 @@ class PPO(BaseAgent):
         """
         state = state.to(device=self.device, dtype=torch.float32)
         return self.critic(state)
+
+    def set_lr(self, progress_remaining: float) -> None:
+        """Linearly anneal actor and critic learning rates if enabled.
+
+        Args:
+            progress_remaining: Fraction of training remaining in [0.0, 1.0].
+
+        """
+        if not self.cfg.anneal_lr:
+            return
+        current_lr: float = self.cfg.lr * max(0.0, progress_remaining)
+        for optimizer in (self.actor_optimizer, self.critic_optimizer):
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = current_lr
 
     def update(
         self,

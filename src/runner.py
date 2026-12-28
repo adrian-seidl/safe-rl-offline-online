@@ -374,6 +374,7 @@ def train(
     for update in range(start_update, total_updates + 1):
         obs, ep_returns, ep_lengths = _collect_rollout(cfg, env, agent, buffer, obs)
         global_step += cfg.buffer_size * cfg.num_envs
+        agent.set_lr_progress(1.0 - (update - 1) / total_updates)
         row = tracker.record_rollout(
             update=update,
             global_step=global_step,
