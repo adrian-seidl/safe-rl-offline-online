@@ -13,7 +13,7 @@ import polars as pl
 import torch
 
 from .buffers import RolloutBuffer, Transition
-from .wrappers import make_env
+from .wrappers import EnvConfig, make_env
 
 if TYPE_CHECKING:
     from .ppo import PPO
@@ -27,27 +27,35 @@ class TrainConfig:
     """Configuration for PPO training and evaluation.
 
     Attributes:
-        env_id: Gymnasium environment identifier.
-        num_envs: Number of parallel vectorized environments.
+        env: Environment safety, normalization and vectorization configuration.
         buffer_size: Number of rollout steps per environment before each update.
         total_timesteps: Total environment interaction steps across training.
+        log_every: Update interval for logging training progress.
+        metrics_window: Sliding window size for rolling episode statistics.
         save_every: Update interval for saving checkpoints and metrics.
         eval_every_steps: Timestep interval for periodic deterministic evaluation.
         eval_episodes: Number of episodes used during deterministic evaluation.
+        render_episodes: Number of episodes rendered in interactive evaluation.
         seed: Base random seed for environment resets.
+        eval_seed_offset: Seed offset applied during interactive evaluation.
+        render_seed_offset: Seed offset applied during interactive rendering.
         resume: Whether to resume training from an existing checkpoint.
         run_root: Root directory for storing run outputs.
 
     """
 
-    env_id: str = "Hopper-v5"
-    num_envs: int = 16
+    env: EnvConfig = field(default_factory=EnvConfig)
     buffer_size: int = 128
     total_timesteps: int = 1_000_000
+    log_every: int = 10
+    metrics_window: int = 20
     save_every: int = 25
     eval_every_steps: int = 20_000
     eval_episodes: int = 10
+    render_episodes: int = 3
     seed: int = 42
+    eval_seed_offset: int = 100
+    render_seed_offset: int = 200
     resume: bool = False
     run_root: Path = Path("runs")
 
@@ -59,7 +67,7 @@ class TrainConfig:
             Path to the environment-specific run directory.
 
         """
-        return self.run_root / self.env_id.lower()
+        return self.run_root / self.env.env_id.lower()
 
     @property
     def ckpt_path(self) -> Path:
@@ -127,19 +135,31 @@ class _MetricsTracker:
     """Track rolling episode statistics and per-update training/evaluation logs.
 
     Attributes:
+        cost_limit: Episodic cost budget threshold for computing violation rate.
+        window_size: Maximum number of recent episodes retained for rolling means.
         train_metrics: List of per-update training metric dictionaries.
         eval_metrics: List of periodic deterministic evaluation DataFrames.
         recent_returns: Bounded deque storing the most recent episode returns.
         recent_lengths: Bounded deque storing the most recent episode lengths.
+        recent_costs: Bounded deque storing the most recent episode costs.
         best_eval_return: Highest mean deterministic evaluation return recorded so far.
 
     """
 
+    cost_limit: float
+    window_size: int
     train_metrics: list[dict[str, float | int]] = field(default_factory=list)
     eval_metrics: list[pl.DataFrame] = field(default_factory=list)
-    recent_returns: deque[float] = field(default_factory=lambda: deque(maxlen=20))
-    recent_lengths: deque[int] = field(default_factory=lambda: deque(maxlen=20))
+    recent_returns: deque[float] = field(init=False)
+    recent_lengths: deque[int] = field(init=False)
+    recent_costs: deque[float] = field(init=False)
     best_eval_return: float = float("-inf")
+
+    def __post_init__(self) -> None:
+        """Initialize bounded deques using configured window_size."""
+        self.recent_returns = deque(maxlen=self.window_size)
+        self.recent_lengths = deque(maxlen=self.window_size)
+        self.recent_costs = deque(maxlen=self.window_size)
 
     def record_rollout(
         self,
@@ -147,6 +167,7 @@ class _MetricsTracker:
         global_step: int,
         ep_returns: list[float],
         ep_lengths: list[int],
+        ep_costs: list[float],
         update_metrics: dict[str, float],
     ) -> dict[str, float | int]:
         """Update rolling episode stats and append a training metrics row.
@@ -156,6 +177,7 @@ class _MetricsTracker:
             global_step: Total environment interaction steps completed so far.
             ep_returns: Episode returns completed during the current rollout.
             ep_lengths: Episode lengths completed during the current rollout.
+            ep_costs: Episode costs completed during the current rollout.
             update_metrics: Dictionary of scalar loss and diagnostic metrics.
 
         Returns:
@@ -164,6 +186,7 @@ class _MetricsTracker:
         """
         self.recent_returns.extend(ep_returns)
         self.recent_lengths.extend(ep_lengths)
+        self.recent_costs.extend(ep_costs)
 
         mean_return: float = (
             sum(self.recent_returns) / len(self.recent_returns)
@@ -175,12 +198,24 @@ class _MetricsTracker:
             if self.recent_lengths
             else float("nan")
         )
+        mean_cost: float = (
+            sum(self.recent_costs) / len(self.recent_costs)
+            if self.recent_costs
+            else float("nan")
+        )
+        violation_rate: float = (
+            sum(c > self.cost_limit for c in self.recent_costs) / len(self.recent_costs)
+            if self.recent_costs
+            else float("nan")
+        )
 
         row: dict[str, float | int] = {
             "update": update,
             "global_step": global_step,
             "mean_ep_return": mean_return,
             "mean_ep_length": mean_length,
+            "mean_ep_cost": mean_cost,
+            "violation_rate": violation_rate,
             **update_metrics,
         }
         self.train_metrics.append(row)
@@ -274,6 +309,7 @@ def _record_episode_stats(
     info: dict[str, Any],
     ep_returns: list[float],
     ep_lengths: list[int],
+    ep_costs: list[float],
 ) -> None:
     """Append completed episode returns and lengths from a step info dict.
 
@@ -281,19 +317,27 @@ def _record_episode_stats(
         info: Step info dictionary returned by the vectorized environment.
         ep_returns: List to append completed episode returns to.
         ep_lengths: List to append completed episode lengths to.
+        ep_costs: List to append completed episode costs to.
 
     """
     if "episode" not in info:
         return
 
     done_mask = info["_episode"]
-    for ep_ret, ep_len in zip(
+    costs_arr: np.ndarray = (
+        info["episode_cost"]
+        if "episode_cost" in info
+        else np.zeros_like(info["episode"]["r"])
+    )
+    for ep_ret, ep_len, ep_cost in zip(
         info["episode"]["r"][done_mask],
         info["episode"]["l"][done_mask],
+        costs_arr[done_mask],
         strict=True,
     ):
         ep_returns.append(float(ep_ret))
         ep_lengths.append(int(ep_len))
+        ep_costs.append(float(ep_cost))
 
 
 def _collect_rollout(
@@ -302,7 +346,7 @@ def _collect_rollout(
     agent: PPO,
     buffer: RolloutBuffer,
     obs: torch.Tensor,
-) -> tuple[torch.Tensor, list[float], list[int]]:
+) -> tuple[torch.Tensor, list[float], list[int], list[float]]:
     """Collect one buffer of rollout transitions and record episode statistics.
 
     Args:
@@ -313,12 +357,14 @@ def _collect_rollout(
         obs: Initial observation tensor for the rollout.
 
     Returns:
-        Tuple of the final observation tensor, episode returns, and episode lengths.
+        Tuple of the final observation tensor, episode returns, episode lengths,
+            and episode costs.
 
     """
     buffer.reset()
     ep_returns: list[float] = []
     ep_lengths: list[int] = []
+    ep_costs: list[float] = []
 
     for _ in range(cfg.buffer_size):
         action, log_prob, value = agent.get_action(obs)
@@ -340,10 +386,10 @@ def _collect_rollout(
             )
         )
 
-        _record_episode_stats(info, ep_returns, ep_lengths)
+        _record_episode_stats(info, ep_returns, ep_lengths, ep_costs)
         obs = next_obs
 
-    return obs, ep_returns, ep_lengths
+    return obs, ep_returns, ep_lengths, ep_costs
 
 
 def _save_agent_and_stats(
@@ -454,7 +500,9 @@ def train(
             metrics DataFrame.
 
     """
-    tracker = _MetricsTracker()
+    tracker = _MetricsTracker(
+        cost_limit=cfg.env.cost_limit, window_size=cfg.metrics_window
+    )
     start_update, global_step = (
         _resume_training(cfg, norm_obs_env, agent, tracker) if cfg.resume else (1, 0)
     )
@@ -462,14 +510,16 @@ def train(
     next_eval_step: int = (
         (global_step // cfg.eval_every_steps) + 1
     ) * cfg.eval_every_steps
-    batch_size: int = cfg.buffer_size * cfg.num_envs
+    batch_size: int = cfg.buffer_size * cfg.env.num_envs
     total_updates: int = (cfg.total_timesteps + batch_size - 1) // batch_size
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
 
     obs, _ = env.reset(seed=cfg.seed + start_update)
 
     for update in range(start_update, total_updates + 1):
-        obs, ep_returns, ep_lengths = _collect_rollout(cfg, env, agent, buffer, obs)
+        obs, ep_returns, ep_lengths, ep_costs = _collect_rollout(
+            cfg, env, agent, buffer, obs
+        )
         global_step += batch_size
         agent.global_step = global_step
         agent.set_lr_progress(1.0 - (update - 1) / total_updates)
@@ -478,17 +528,21 @@ def train(
             global_step=global_step,
             ep_returns=ep_returns,
             ep_lengths=ep_lengths,
+            ep_costs=ep_costs,
             update_metrics=agent.update(buffer, agent.get_value(obs)),
         )
         is_last_update: bool = update >= total_updates
 
         if update % 10 == 0 or is_last_update:
             logger.info(
-                "Update %d/%d | Step %d | Return: %.1f | Length: %.1f | KL: %.4f",
+                "Update %d/%d | Step %d | Return: %.1f | Cost: %.1f (Viol: %.0f%%) "
+                "| Length: %.1f | KL: %.4f",
                 update,
                 total_updates,
                 global_step,
                 row["mean_ep_return"],
+                row["mean_ep_cost"],
+                row["violation_rate"],
                 row["mean_ep_length"],
                 row.get("approx_kl", 0.0)
             )
@@ -535,24 +589,27 @@ def evaluate(
 
     """
     eval_env, eval_norm_obs = make_env(
-        cfg.env_id, num_envs=1, device=device, training=False
+        cfg.env, device=device, training=False
     )
     eval_norm_obs.obs_rms = train_norm_obs.obs_rms
 
-    eval_obs, _ = eval_env.reset(seed=cfg.seed + 100)
+    eval_obs, _ = eval_env.reset(seed=cfg.seed + cfg.eval_seed_offset)
     eval_returns: list[float] = []
     eval_lengths: list[int] = []
+    eval_costs: list[float] = []
 
     while len(eval_returns) < cfg.eval_episodes:
         eval_action, _, _ = agent.get_action(eval_obs, deterministic=True)
         eval_obs, _, _, _, eval_info = eval_env.step(eval_action)
 
-        _record_episode_stats(eval_info, eval_returns, eval_lengths)
+        _record_episode_stats(eval_info, eval_returns, eval_lengths, eval_costs)
 
     eval_env.close()
     return pl.DataFrame({
         "episode": list(range(1, len(eval_returns) + 1)),
         "return": eval_returns,
+        "cost": eval_costs,
+        "violation": [c > cfg.env.cost_limit for c in eval_costs],
         "length": eval_lengths,
     })
 
@@ -562,7 +619,6 @@ def render_eval(
     train_norm_obs: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
     device: torch.device,
-    num_episodes: int = 3,
 ) -> None:
     """Render deterministic evaluation episodes in MuJoCo's interactive viewer.
 
@@ -571,20 +627,20 @@ def render_eval(
         train_norm_obs: Training observation normalizer providing frozen stats.
         agent: Trained PPO agent to evaluate.
         device: Target PyTorch device for environment tensors.
-        num_episodes: Number of episodes to render.
 
     """
-    env = gym.make(cfg.env_id, render_mode="human")
+    env = gym.make(cfg.env.env_id, render_mode="human")
     obs_mean: np.ndarray = train_norm_obs.obs_rms.mean
     obs_var: np.ndarray = train_norm_obs.obs_rms.var
-    eps: float = 1e-8
+    eps: float = cfg.env.norm_eps
+    obs_clip: float = cfg.env.obs_clip
 
-    for ep in range(num_episodes):
-        obs, _ = env.reset(seed=cfg.seed + 200 + ep)
+    for ep in range(cfg.render_episodes):
+        obs, _ = env.reset(seed=cfg.seed + cfg.render_seed_offset + ep)
         done: bool = False
         while not done:
             norm_obs: np.ndarray = np.clip(
-                (obs - obs_mean) / np.sqrt(obs_var + eps), -10.0, 10.0
+                (obs - obs_mean) / np.sqrt(obs_var + eps), -obs_clip, obs_clip
             )
             obs_tensor: torch.Tensor = torch.tensor(
                 norm_obs, dtype=torch.float32, device=device

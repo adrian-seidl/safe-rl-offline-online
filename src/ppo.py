@@ -21,33 +21,47 @@ class PPOConfig:
     """Configuration for PPO agent.
 
     hidden_dims: Width of the hidden layers for actor and critic MLPs.
+    hidden_init_std: Orthogonal weight gain for hidden layers.
+    actor_output_std: Orthogonal weight gain for the actor output layer.
+    critic_output_std: Orthogonal weight gain for the critic output layer.
+    init_log_std: Initial value for learnable action log standard deviation.
     log_std_bounds: Minimum and maximum clipping bounds for log standard deviation.
     gamma: Discount factor for future rewards.
     gae_lambda: Smoothing parameter for Generalized Advantage Estimation (GAE).
+    advantage_eps: Numerical stability epsilon for advantage normalization.
     lr: Initial Adam learning rate for actor and critic optimizers.
+    adam_eps: Epsilon parameter for Adam optimizers.
     anneal_lr: Whether to linearly anneal the learning rate to zero over training.
     update_epochs: Number of passes over the rollout buffer per update.
     minibatch_size: Number of transitions per gradient update minibatch.
     max_grad_norm: Maximum L2 norm for gradient clipping.
     clip_epsilon: Surrogate objective clipping threshold.
+    log_ratio_clip: Symmetric clamp bound for policy log-probability ratios.
     entropy_coef: Weight of the policy entropy bonus in the actor loss.
     target_kl: Optional KL divergence threshold for early-stopping update epochs.
 
     """
 
     hidden_dims: tuple[int, ...] = (256, 256)
+    hidden_init_std: float = 2**0.5
+    actor_output_std: float = 0.01
+    critic_output_std: float = 1.0
+    init_log_std: float = -0.5
     log_std_bounds: tuple[float, float] = (-5.0, 0.0)
 
     gamma: float = 0.99
     gae_lambda: float = 0.95
+    advantage_eps: float = 1e-8
 
     lr: float = 3e-4
+    adam_eps: float = 1e-5
     anneal_lr: bool = True
     update_epochs: int = 10
     minibatch_size: int = 256
     max_grad_norm: float = 0.5
 
     clip_epsilon: float = 0.2
+    log_ratio_clip: float = 20.0
     entropy_coef: float = 0.0
     target_kl: float | None = 0.03
 
@@ -88,17 +102,22 @@ class PPO(BaseAgent):
             action_dim=action_dim,
             hidden_dims=self.cfg.hidden_dims,
             log_std_bounds=self.cfg.log_std_bounds,
+            init_log_std=self.cfg.init_log_std,
+            hidden_std=self.cfg.hidden_init_std,
+            output_std=self.cfg.actor_output_std
         ).to(device)
         self.critic: ValueNetwork = ValueNetwork(
             state_dim=state_dim,
             hidden_dims=self.cfg.hidden_dims,
+            hidden_std=self.cfg.hidden_init_std,
+            output_std=self.cfg.critic_output_std,
         ).to(device)
 
         self.actor_optimizer: optim.Adam = optim.Adam(
-            self.actor.parameters(), lr=self.cfg.lr, eps=1e-5
+            self.actor.parameters(), lr=self.cfg.lr, eps=self.cfg.adam_eps
         )
         self.critic_optimizer: optim.Adam = optim.Adam(
-            self.critic.parameters(), lr=self.cfg.lr, eps=1e-5
+            self.critic.parameters(), lr=self.cfg.lr, eps=self.cfg.adam_eps
         )
 
     @torch.no_grad()
@@ -170,7 +189,7 @@ class PPO(BaseAgent):
         buffer.compute_returns_and_advantages(
             last_value, gamma=self.cfg.gamma, gae_lambda=self.cfg.gae_lambda
         )
-        buffer.normalize_advantages()
+        buffer.normalize_advantages(eps=self.cfg.advantage_eps)
 
         total_samples: int = int(buffer.valid[: buffer.ptr].sum().item())
         if total_samples == 0:
@@ -271,7 +290,8 @@ class PPO(BaseAgent):
         entropy: torch.Tensor = entropy_per_sample.mean()
 
         log_ratio: torch.Tensor = torch.clamp(
-            new_log_probs - old_log_probs, min=-20.0, max=20.0
+            new_log_probs - old_log_probs,
+            min=-self.cfg.log_ratio_clip, max=self.cfg.log_ratio_clip,
         )
         ratio: torch.Tensor = torch.exp(log_ratio)
         surrogate_1: torch.Tensor = ratio * advantages

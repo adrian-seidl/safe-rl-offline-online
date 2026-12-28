@@ -20,7 +20,8 @@ class MLP(nn.Module):
         input_dim: int,
         output_dim: int,
         hidden_dims: tuple[int, ...],
-        output_std: float = 0.01
+        hidden_std: float,
+        output_std: float,
     ) -> None:
         """Initialize the MLP backbone.
 
@@ -28,6 +29,7 @@ class MLP(nn.Module):
             input_dim: Dimension of the input features.
             output_dim: Dimension of the output features.
             hidden_dims: Dimension of the hidden layers.
+            hidden_std: Orthogonal gain for the hidden layer weights.
             output_std: Orthogonal gain for the output layer weights.
 
         """
@@ -37,7 +39,7 @@ class MLP(nn.Module):
 
         for h_dim in hidden_dims:
             linear = nn.Linear(in_dim, h_dim)
-            self._init_layer(linear, std=2**0.5)
+            self._init_layer(linear, std=hidden_std)
             layers.extend([linear, nn.LayerNorm(h_dim), nn.SiLU()])
             in_dim = h_dim
 
@@ -89,6 +91,9 @@ class GaussianActor(nn.Module):
         action_dim: int,
         hidden_dims: tuple[int, ...],
         log_std_bounds: tuple[float, float],
+        init_log_std: float,
+        hidden_std: float,
+        output_std: float,
     ) -> None:
         """Initialize the diagonal Gaussian policy network.
 
@@ -97,6 +102,9 @@ class GaussianActor(nn.Module):
             action_dim: Dimension of the action space.
             hidden_dims: Dimension of the hidden layers.
             log_std_bounds: Log standard deviation bounds.
+            init_log_std: Initial value for the learnable log standard deviation.
+            hidden_std: Orthogonal gain for hidden layer weights.
+            output_std: Orthogonal gain for output layer weights.
 
         """
         super().__init__()
@@ -104,8 +112,12 @@ class GaussianActor(nn.Module):
             input_dim=state_dim,
             output_dim=action_dim,
             hidden_dims=hidden_dims,
+            hidden_std=hidden_std,
+            output_std=output_std,
         )
-        self.log_std: nn.Parameter = nn.Parameter(torch.full((action_dim,), -0.5))
+        self.log_std: nn.Parameter = nn.Parameter(
+            torch.full((action_dim,), init_log_std)
+        )
         self.log_std_min: float
         self.log_std_max: float
         self.log_std_min, self.log_std_max = log_std_bounds
@@ -175,19 +187,24 @@ class ValueNetwork(MLP):
             self,
             state_dim: int,
             hidden_dims: tuple[int, ...],
+            hidden_std: float,
+            output_std: float
     ) -> None:
         """Initialize the state-value network.
 
         Args:
             state_dim: Dimension of the input features.
             hidden_dims: Dimension of the hidden layers.
+            hidden_std: Orthogonal gain for hidden layer weights.
+            output_std: Orthogonal gain for output layer weights.
 
         """
         super().__init__(
             input_dim=state_dim,
             output_dim=1,
             hidden_dims=hidden_dims,
-            output_std=1.0,
+            hidden_std=hidden_std,
+            output_std=output_std,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

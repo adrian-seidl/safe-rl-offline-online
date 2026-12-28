@@ -79,7 +79,7 @@ class RolloutBuffer:
         values: Stored state-value estimates.
         final_values: Stored pre-reset next-state value estimates for truncated steps.
         valid: Boolean mask of valid transitions (False on NEXT_STEP autoreset steps).
-        advantagesL Computed GAE advantage estimates.
+        advantages: Computed GAE advantage estimates.
         returns: Computed target returns.
 
     """
@@ -274,8 +274,13 @@ class RolloutBuffer:
 
         self.returns[: self.ptr] = self.advantages[: self.ptr] + self.values[: self.ptr]
 
-    def normalize_advantages(self) -> None:
-        """Normalize stored advantages to zero mean and unit variance."""
+    def normalize_advantages(self, eps: float) -> None:
+        """Normalize stored advantages to zero mean and unit variance.
+
+        Args:
+            eps: Numerical stability epsilon added to standard deviation.
+
+        """
         if self.ptr == 0:
             return
         valid_mask: torch.Tensor = self.valid[: self.ptr]
@@ -283,7 +288,7 @@ class RolloutBuffer:
         if advantages.numel() > 1:
             self.advantages[: self.ptr][valid_mask] = (
                 advantages - advantages.mean()
-            ) / (advantages.std() + 1e-8)
+            ) / (advantages.std() + eps)
 
     def get_batches(self, minibatch_size: int) -> Iterator[RolloutBatch]:
         """Yield batches of transitions from the buffer.
