@@ -24,6 +24,8 @@ class Transition:
         value: The value estimate of the state.
         final_value: Optional value estimate of the pre-reset next state for
             truncated steps.
+        valid: Optional boolean tensor indicating valid environment steps (False for
+            NEXT_STEP autoreset transitions).
 
     """
 
@@ -35,6 +37,7 @@ class Transition:
     truncated: torch.Tensor
     value: torch.Tensor
     final_value: torch.Tensor | None = None
+    valid: torch.Tensor | None = None
 
 
 @dataclass(slots=True)
@@ -99,6 +102,9 @@ class RolloutBuffer:
         )
         self.final_values: torch.Tensor = torch.zeros(
             (buffer_size, num_envs), dtype=torch.float32, device=device
+        )
+        self.valid: torch.Tensor = torch.zeros(
+            (buffer_size, num_envs), dtype=torch.bool, device=device
         )
 
         self.advantages: torch.Tensor = torch.zeros(
@@ -178,6 +184,13 @@ class RolloutBuffer:
         else:
             self.final_values[self.ptr].zero_()
 
+        if transition.valid is not None:
+            self.valid[self.ptr] = self._prepare_tensor(
+                transition.valid, env_shape, dtype=torch.bool
+            )
+        else:
+            self.valid[self.ptr] = True
+
         self.ptr += 1
 
     def compute_returns_and_advantages(
@@ -235,11 +248,12 @@ class RolloutBuffer:
         """Normalize stored advantages to zero mean and unit variance."""
         if self.ptr == 0:
             return
+        valid_mask: torch.Tensor = self.valid[: self.ptr]
         advantages: torch.Tensor = self.advantages[: self.ptr]
         if advantages.numel() > 1:
-            self.advantages[: self.ptr] = (advantages - advantages.mean()) / (
-                advantages.std() + 1e-8
-            )
+            self.advantages[: self.ptr][valid_mask] = (
+                advantages - advantages.mean()
+            ) / (advantages.std() + 1e-8)
 
     def get_batches(self, minibatch_size: int) -> Iterator[RolloutBatch]:
         """Yield batches of transitions from the buffer.
@@ -259,7 +273,11 @@ class RolloutBuffer:
             raise ValueError(msg)
 
         total_samples: int = self.ptr * self.num_envs
-        indices: torch.Tensor = torch.randperm(total_samples, device=self.device)
+        valid_flat: torch.Tensor = self.valid[: self.ptr].reshape(total_samples)
+        valid_indices: torch.Tensor = torch.nonzero(valid_flat).squeeze(-1)
+        indices: torch.Tensor = valid_indices[
+            torch.randperm(valid_indices.numel(), device=self.device)
+        ]
 
         states: torch.Tensor = self.states[: self.ptr].reshape(
             total_samples, self.state_dim
@@ -272,7 +290,7 @@ class RolloutBuffer:
         advantages: torch.Tensor = self.advantages[: self.ptr].reshape(total_samples)
         returns: torch.Tensor = self.returns[: self.ptr].reshape(total_samples)
 
-        for start in range(0, total_samples, minibatch_size):
+        for start in range(0, indices.numel(), minibatch_size):
             batch_idx: torch.Tensor = indices[start: start + minibatch_size]
             yield RolloutBatch(
                 states=states[batch_idx],

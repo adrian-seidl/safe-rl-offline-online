@@ -283,9 +283,7 @@ def _collect_rollout(
         next_obs, reward, terminated, truncated, info = env.step(action)
 
         final_value: torch.Tensor | None = (
-            agent.get_value(info["final_obs_tensor"])
-            if truncated.any() and "final_obs_tensor" in info
-            else None
+            agent.get_value(next_obs) if truncated.any() else None
         )
 
         buffer.add(

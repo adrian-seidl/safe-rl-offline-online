@@ -1,11 +1,13 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Environment wrappers for bridging Gymnasium and Pytorch."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import gymnasium as gym
-import numpy as np
 import torch
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 class TorchVecEnvWrapper(gym.vector.VectorWrapper):
@@ -37,6 +39,9 @@ class TorchVecEnvWrapper(gym.vector.VectorWrapper):
         self.action_high: torch.Tensor = torch.as_tensor(
             env.single_action_space.high, dtype=torch.float32, device=device
         )
+        self._episode_start: torch.Tensor = torch.zeros(
+            env.num_envs, dtype=torch.bool, device=device
+        )
 
     def reset(
         self,
@@ -55,6 +60,7 @@ class TorchVecEnvWrapper(gym.vector.VectorWrapper):
 
         """
         obs, info = self.env.reset(seed=seed, options=options)
+        self._episode_start.zero_()
         return self._to_tensor(obs), info
 
     def step(
@@ -75,21 +81,17 @@ class TorchVecEnvWrapper(gym.vector.VectorWrapper):
         np_actions: np.ndarray = clipped_actions.cpu().numpy()
 
         obs, rewards, terminated, truncated, info = self.env.step(np_actions)
+        term_t: torch.Tensor = self._to_tensor(terminated, dtype=torch.bool)
+        trunc_t: torch.Tensor = self._to_tensor(truncated, dtype=torch.bool)
 
-        if "final_obs" in info:
-            final_obs_list = [
-                f_obs if f_obs is not None else o
-                for f_obs, o in zip(info["final_obs"], obs, strict=True)
-            ]
-            info["final_obs_tensor"] = self._to_tensor(
-                np.asarray(final_obs_list, dtype=np.float32)
-            )
+        info["valid_mask"] = ~self._episode_start
+        self._episode_start = torch.logical_or(term_t, trunc_t)
 
         return (
             self._to_tensor(obs),
             self._to_tensor(rewards),
-            self._to_tensor(terminated, dtype=torch.bool),
-            self._to_tensor(truncated, dtype=torch.bool),
+            term_t,
+            trunc_t,
             info,
         )
 
@@ -132,7 +134,6 @@ def make_env(
         env_id,
         num_envs=num_envs,
         vectorization_mode="sync",
-        vector_kwargs={"autoreset_mode": gym.vector.AutoresetMode.SAME_STEP},
     )
     raw_env = gym.wrappers.vector.RecordEpisodeStatistics(raw_env)
     norm_obs_env: gym.wrappers.vector.NormalizeObservation = (
