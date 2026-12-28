@@ -4,7 +4,6 @@
 import logging
 from collections import deque
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import gymnasium as gym
@@ -13,121 +12,16 @@ import polars as pl
 import torch
 
 from .buffers import RolloutBuffer, Transition
-from .wrappers import EnvConfig, make_env
+from .wrappers import make_env
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from .configs import ExperimentConfig
     from .ppo import PPO
     from .wrappers import TorchVecEnvWrapper
 
 logger: logging.Logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class TrainConfig:
-    """Configuration for PPO training and evaluation.
-
-    Attributes:
-        env: Environment safety, normalization and vectorization configuration.
-        buffer_size: Number of rollout steps per environment before each update.
-        total_timesteps: Total environment interaction steps across training.
-        log_every: Update interval for logging training progress.
-        metrics_window: Sliding window size for rolling episode statistics.
-        save_every: Update interval for saving checkpoints and metrics.
-        eval_every_steps: Timestep interval for periodic deterministic evaluation.
-        eval_episodes: Number of episodes used during deterministic evaluation.
-        render_episodes: Number of episodes rendered in interactive evaluation.
-        seed: Base random seed for environment resets.
-        eval_seed_offset: Seed offset applied during interactive evaluation.
-        render_seed_offset: Seed offset applied during interactive rendering.
-        resume: Whether to resume training from an existing checkpoint.
-        run_root: Root directory for storing run outputs.
-
-    """
-
-    env: EnvConfig = field(default_factory=EnvConfig)
-    buffer_size: int = 128
-    total_timesteps: int = 1_000_000
-    log_every: int = 10
-    metrics_window: int = 20
-    save_every: int = 25
-    eval_every_steps: int = 20_000
-    eval_episodes: int = 10
-    render_episodes: int = 3
-    seed: int = 42
-    eval_seed_offset: int = 100
-    render_seed_offset: int = 200
-    resume: bool = False
-    run_root: Path = Path("runs")
-
-    @property
-    def run_dir(self) -> Path:
-        """Directory storing checkpoints, environment stats, and metrics.
-
-        Returns:
-            Path to the environment-specific run directory.
-
-        """
-        return self.run_root / self.env.env_id.lower()
-
-    @property
-    def ckpt_path(self) -> Path:
-        """Path to the serialized agent checkpoint.
-
-        Returns:
-            Path to the PyTorch checkpoint file.
-
-        """
-        return self.run_dir / "ppo_agent.pt"
-
-    @property
-    def env_stats_path(self) -> Path:
-        """Path to the serialized observation normalization statistics.
-
-        Returns:
-            Path to the saved observation statistics file.
-
-        """
-        return self.run_dir / "env_stats.pt"
-
-    @property
-    def best_ckpt_path(self) -> Path:
-        """Path to the best-performing serialized agent checkpoint.
-
-        Returns:
-            Path to the best PyTorch checkpoint file.
-
-        """
-        return self.run_dir / "best_ppo_agent.pt"
-
-    @property
-    def best_env_stats_path(self) -> Path:
-        """Path to the observation normalization stats for the best checkpoint.
-
-        Returns:
-            Path to the best observation statistics file.
-
-        """
-        return self.run_dir / "best_env_stats.pt"
-
-    @property
-    def metrics_path(self) -> Path:
-        """Path to the Parquet training metrics log.
-
-        Returns:
-            Path to the Polars Parquet metrics file.
-
-        """
-        return self.run_dir / "ppo_metrics.parquet"
-
-    @property
-    def eval_metrics_path(self) -> Path:
-        """Path to the periodic deterministic evaluation Parquet log.
-
-        Returns:
-            Path to the Polars Parquet evaluation metrics file.
-
-        """
-        return self.run_dir / "eval_metrics.parquet"
 
 
 @dataclass(slots=True)
@@ -269,7 +163,7 @@ class _MetricsTracker:
 
 
 def _resume_training(
-    cfg: TrainConfig,
+    cfg: ExperimentConfig,
     norm_obs_env: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
     tracker: _MetricsTracker,
@@ -277,7 +171,7 @@ def _resume_training(
     """Load checkpoint, environment stats, and prior metrics to resume training.
 
     Args:
-        cfg: Training configuration dataclass.
+        cfg: Top-level experiment configuration dataclass.
         norm_obs_env: Observation normalization wrapper to restore stats into.
         agent: PPO agent instance to load weights into.
         tracker: Metrics tracker instance to populate with prior training and
@@ -349,7 +243,7 @@ def _record_episode_stats(
 
 
 def _collect_rollout(
-    cfg: TrainConfig,
+    cfg: ExperimentConfig,
     env: TorchVecEnvWrapper,
     agent: PPO,
     buffer: RolloutBuffer,
@@ -358,7 +252,7 @@ def _collect_rollout(
     """Collect one buffer of rollout transitions and record episode statistics.
 
     Args:
-        cfg: Training configuration dataclass.
+        cfg: Top-level experiment configuration dataclass.
         env: PyTorch-wrapped vectorized training environment.
         agent: PPO agent selecting actions and estimating state values.
         buffer: Pre-allocated rollout storage buffer to populate.
@@ -372,7 +266,7 @@ def _collect_rollout(
     buffer.reset()
     stats = _RolloutStats()
 
-    for _ in range(cfg.buffer_size):
+    for _ in range(cfg.train.buffer_size):
         action, log_prob, value = agent.get_action(obs)
         next_obs, reward, terminated, truncated, info = env.step(action)
 
@@ -425,7 +319,7 @@ def _save_agent_and_stats(
 
 
 def load_checkpoint(
-    cfg: TrainConfig,
+    cfg: ExperimentConfig,
     norm_obs_env: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
     *,
@@ -434,7 +328,7 @@ def load_checkpoint(
     """Load saved agent weights and observation normalization statistics.
 
     Args:
-        cfg: Training configuration dataclass.
+        cfg: Top-level experiment configuration dataclass.
         norm_obs_env: Observation normalization wrapper for saving/restoring stats.
         agent: PPO agent instance to train.
         best: Whether to load the best checkpoint instead of the latest one.
@@ -462,7 +356,7 @@ def load_checkpoint(
 
 
 def _save_checkpoint(
-    cfg: TrainConfig,
+    cfg: ExperimentConfig,
     norm_obs_env: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
     tracker: _MetricsTracker
@@ -470,7 +364,7 @@ def _save_checkpoint(
     """Persist agent weights, observation normalization stats, and metrics.
 
     Args:
-        cfg: Training configuration dataclass.
+        cfg: Top-level experiment configuration dataclass.
         norm_obs_env: Observation normalization wrapper for saving/restoring stats.
         agent: PPO agent instance to train.
         tracker: Metrics tracker containing accumulated training and evaluation logs.
@@ -486,7 +380,7 @@ def _save_checkpoint(
 
 
 def train(
-    cfg: TrainConfig,
+    cfg: ExperimentConfig,
     env: TorchVecEnvWrapper,
     norm_obs_env: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
@@ -495,7 +389,7 @@ def train(
     """Run PPO training with optional checkpoint resume and Polars logging.
 
     Args:
-        cfg: Training configuration dataclass.
+        cfg: Top-level experiment configuration dataclass.
         env: PyTorch-wrapped vectorized training environment.
         norm_obs_env: Observation normalization wrapper for saving/restoring stats.
         agent: PPO agent instance to train.
@@ -507,20 +401,22 @@ def train(
 
     """
     tracker = _MetricsTracker(
-        cost_limit=cfg.env.cost_limit, window_size=cfg.metrics_window
+        cost_limit=cfg.env.cost_limit, window_size=cfg.train.metrics_window
     )
     start_update, global_step = (
-        _resume_training(cfg, norm_obs_env, agent, tracker) if cfg.resume else (1, 0)
+        _resume_training(cfg, norm_obs_env, agent, tracker)
+        if cfg.train.resume
+        else (1, 0)
     )
 
     next_eval_step: int = (
-        (global_step // cfg.eval_every_steps) + 1
-    ) * cfg.eval_every_steps
-    batch_size: int = cfg.buffer_size * cfg.env.num_envs
-    total_updates: int = (cfg.total_timesteps + batch_size - 1) // batch_size
+        (global_step // cfg.train.eval_every_steps) + 1
+    ) * cfg.train.eval_every_steps
+    batch_size: int = cfg.train.buffer_size * cfg.env.num_envs
+    total_updates: int = (cfg.train.total_timesteps + batch_size - 1) // batch_size
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
 
-    obs, _ = env.reset(seed=cfg.seed + start_update)
+    obs, _ = env.reset(seed=cfg.train.seed + start_update)
 
     for update in range(start_update, total_updates + 1):
         obs, stats = _collect_rollout(cfg, env, agent, buffer, obs)
@@ -563,17 +459,17 @@ def train(
                 )
 
             next_eval_step = (
-                (global_step // cfg.eval_every_steps) + 1
-            ) * cfg.eval_every_steps
+                (global_step // cfg.train.eval_every_steps) + 1
+            ) * cfg.train.eval_every_steps
 
-        if update % cfg.save_every == 0 or is_last_update:
+        if update % cfg.train.save_every == 0 or is_last_update:
             _save_checkpoint(cfg, norm_obs_env, agent, tracker)
 
     return tracker.to_dataframes()
 
 
 def evaluate(
-    cfg: TrainConfig,
+    cfg: ExperimentConfig,
     train_norm_obs: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
     device: torch.device,
@@ -581,7 +477,7 @@ def evaluate(
     """Run deterministic policy evaluation using frozen observation statistics.
 
     Args:
-        cfg: Training configuration dataclass specifying environment and episodes.
+        cfg: Top-level experiment configuration dataclass.
         train_norm_obs: Training observation normalizer providing frozen stats.
         agent: Trained PPO agent to evaluate.
         device: Target PyTorch device for environment tensors.
@@ -595,10 +491,10 @@ def evaluate(
     )
     eval_norm_obs.obs_rms = train_norm_obs.obs_rms
 
-    eval_obs, _ = eval_env.reset(seed=cfg.seed + cfg.eval_seed_offset)
+    eval_obs, _ = eval_env.reset(seed=cfg.train.seed + cfg.train.eval_seed_offset)
     eval_stats = _RolloutStats()
 
-    while len(eval_stats.returns) < cfg.eval_episodes:
+    while len(eval_stats.returns) < cfg.train.eval_episodes:
         eval_action, _, _ = agent.get_action(eval_obs, deterministic=True)
         eval_obs, _, _, _, eval_info = eval_env.step(eval_action)
 
@@ -615,7 +511,7 @@ def evaluate(
 
 
 def render_eval(
-    cfg: TrainConfig,
+    cfg: ExperimentConfig,
     train_norm_obs: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
     device: torch.device,
@@ -635,8 +531,8 @@ def render_eval(
     eps: float = cfg.env.norm_eps
     obs_clip: float = cfg.env.obs_clip
 
-    for ep in range(cfg.render_episodes):
-        obs, _ = env.reset(seed=cfg.seed + cfg.render_seed_offset + ep)
+    for ep in range(cfg.train.render_episodes):
+        obs, _ = env.reset(seed=cfg.train.seed + cfg.train.render_seed_offset + ep)
         done: bool = False
         while not done:
             norm_obs: np.ndarray = np.clip(

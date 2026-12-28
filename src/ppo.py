@@ -1,69 +1,19 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Proximal Policy Optimization (PPO) agent."""
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import nn, optim
 
 from .base import BaseAgent
+from .configs import PPOConfig
 from .networks import GaussianActor, ValueNetwork
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from .buffers import RolloutBatch, RolloutBuffer
-
-
-@dataclass(frozen=True, slots=True)
-class PPOConfig:
-    """Configuration for PPO agent.
-
-    hidden_dims: Width of the hidden layers for actor and critic MLPs.
-    hidden_init_std: Orthogonal weight gain for hidden layers.
-    actor_output_std: Orthogonal weight gain for the actor output layer.
-    critic_output_std: Orthogonal weight gain for the critic output layer.
-    init_log_std: Initial value for learnable action log standard deviation.
-    log_std_bounds: Minimum and maximum clipping bounds for log standard deviation.
-    gamma: Discount factor for future rewards.
-    gae_lambda: Smoothing parameter for Generalized Advantage Estimation (GAE).
-    advantage_eps: Numerical stability epsilon for advantage normalization.
-    lr: Initial Adam learning rate for actor and critic optimizers.
-    adam_eps: Epsilon parameter for Adam optimizers.
-    anneal_lr: Whether to linearly anneal the learning rate to zero over training.
-    update_epochs: Number of passes over the rollout buffer per update.
-    minibatch_size: Number of transitions per gradient update minibatch.
-    max_grad_norm: Maximum L2 norm for gradient clipping.
-    clip_epsilon: Surrogate objective clipping threshold.
-    log_ratio_clip: Symmetric clamp bound for policy log-probability ratios.
-    entropy_coef: Weight of the policy entropy bonus in the actor loss.
-    target_kl: Optional KL divergence threshold for early-stopping update epochs.
-
-    """
-
-    hidden_dims: tuple[int, ...] = (256, 256)
-    hidden_init_std: float = 2**0.5
-    actor_output_std: float = 0.01
-    critic_output_std: float = 1.0
-    init_log_std: float = -0.5
-    log_std_bounds: tuple[float, float] = (-5.0, 0.0)
-
-    gamma: float = 0.99
-    gae_lambda: float = 0.95
-    advantage_eps: float = 1e-8
-
-    lr: float = 3e-4
-    adam_eps: float = 1e-5
-    anneal_lr: bool = True
-    update_epochs: int = 10
-    minibatch_size: int = 256
-    max_grad_norm: float = 0.5
-
-    clip_epsilon: float = 0.2
-    log_ratio_clip: float = 20.0
-    entropy_coef: float = 0.0
-    target_kl: float | None = 0.03
 
 
 class PPO(BaseAgent):
@@ -100,17 +50,11 @@ class PPO(BaseAgent):
         self.actor: GaussianActor = GaussianActor(
             state_dim=state_dim,
             action_dim=action_dim,
-            hidden_dims=self.cfg.hidden_dims,
-            log_std_bounds=self.cfg.log_std_bounds,
-            init_log_std=self.cfg.init_log_std,
-            hidden_std=self.cfg.hidden_init_std,
-            output_std=self.cfg.actor_output_std
+            cfg=self.cfg.actor,
         ).to(device)
         self.critic: ValueNetwork = ValueNetwork(
             state_dim=state_dim,
-            hidden_dims=self.cfg.hidden_dims,
-            hidden_std=self.cfg.hidden_init_std,
-            output_std=self.cfg.critic_output_std,
+            cfg=self.cfg.critic,
         ).to(device)
 
         self.actor_optimizer: optim.Adam = optim.Adam(

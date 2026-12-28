@@ -1,40 +1,14 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Environment wrappers for bridging Gymnasium and Pytorch."""
 
-from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import gymnasium as gym
 import numpy as np
 import torch
 
-
-@dataclass(frozen=True, slots=True)
-class EnvConfig:
-    """Safety, normalization, and vectorization configuration for an environment.
-
-    Attributes:
-        env_id: Gymnasium environment identifier.
-        num_envs: Number of parallel vectorized environments during training.
-        eval_num_envs: Number of parallel environments during evaluation.
-        gamma: Discount factor used for running return variance normalization.
-        obs_clip: Symmetric clipping bound for normalized observations.
-        reward_clip: Symmetric clipping bound for normalized rewards.
-        norm_eps: Numerical stability epsilon for observation/reward normalizers.
-        velocity_limit: Optional forward x-velocity threshold for cost emission.
-        cost_limit: Episodic cost budget threshold used to measure violations.
-
-    """
-
-    env_id: str = "Hopper-v5"
-    num_envs: int = 16
-    eval_num_envs: int = 11
-    gamma: float = 0.99
-    obs_clip: float = 10.0
-    reward_clip: float = 10.0
-    norm_eps: float = 1e-8
-    velocity_limit: float | None = 0.7402
-    cost_limit: float = 25.0
+if TYPE_CHECKING:
+    from configs import EnvConfig
 
 
 class VelocityCostWrapper(gym.vector.VectorWrapper):

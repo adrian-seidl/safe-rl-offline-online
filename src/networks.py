@@ -1,43 +1,14 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Neural network architectures for continuous-control RL."""
 
-from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 from torch import nn
 from torch.distributions import Normal
 
-
-@dataclass(frozen=True, slots=True)
-class MLPConfig:
-    """Architecture and initialization configuration for an MLP backbone.
-
-    Attributes:
-        hidden_dims: Width of each hidden layer.
-        hidden_std: Orthogonal weight gain for hidden layers.
-        output_std: Orthogonal weight gain for output layer.
-
-    """
-
-    hidden_dims: tuple[int, ...] = (256, 256)
-    hidden_std: float = 2**0.5
-    output_std: float = 1.0
-
-
-@dataclass(frozen=True, slots=True)
-class ActorConfig(MLPConfig):
-    """Architecture and distribution configuration for a Gaussian actor.
-
-    Attributes:
-        output_std: Orthogonal weight gain for the actor mean output layer.
-        init_log_std: Initial value for the learnable log standard deviation.
-        log_std_bounds: Minimum and maximum clipping bounds for log standard deviation.
-
-    """
-
-    output_std: float = 0.01
-    init_log_std: float = -0.5
-    log_std_bounds: tuple[float, float] = (-5.0, 0.0)
+if TYPE_CHECKING:
+    from configs import ActorConfig, MLPConfig
 
 
 class MLP(nn.Module):
