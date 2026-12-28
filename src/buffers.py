@@ -249,7 +249,7 @@ class RolloutBuffer:
         if self.ptr == 0:
             return
         valid_mask: torch.Tensor = self.valid[: self.ptr]
-        advantages: torch.Tensor = self.advantages[: self.ptr]
+        advantages: torch.Tensor = self.advantages[: self.ptr][valid_mask]
         if advantages.numel() > 1:
             self.advantages[: self.ptr][valid_mask] = (
                 advantages - advantages.mean()
