@@ -462,14 +462,16 @@ def train(
     next_eval_step: int = (
         (global_step // cfg.eval_every_steps) + 1
     ) * cfg.eval_every_steps
-    total_updates: int = cfg.total_timesteps // (cfg.buffer_size * cfg.num_envs)
+    batch_size: int = cfg.buffer_size * cfg.num_envs
+    total_updates: int = (cfg.total_timesteps + batch_size - 1) // batch_size
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
 
     obs, _ = env.reset(seed=cfg.seed + start_update)
 
     for update in range(start_update, total_updates + 1):
         obs, ep_returns, ep_lengths = _collect_rollout(cfg, env, agent, buffer, obs)
-        global_step += cfg.buffer_size * cfg.num_envs
+        global_step += batch_size
+        agent.global_step = global_step
         agent.set_lr_progress(1.0 - (update - 1) / total_updates)
         row = tracker.record_rollout(
             update=update,
@@ -478,8 +480,9 @@ def train(
             ep_lengths=ep_lengths,
             update_metrics=agent.update(buffer, agent.get_value(obs)),
         )
+        is_last_update: bool = update >= total_updates
 
-        if update % 10 == 0:
+        if update % 10 == 0 or is_last_update:
             logger.info(
                 "Update %d/%d | Step %d | Return: %.1f | Length: %.1f | KL: %.4f",
                 update,
@@ -490,7 +493,7 @@ def train(
                 row.get("approx_kl", 0.0)
             )
 
-        if global_step >= next_eval_step or update == total_updates:
+        if global_step >= next_eval_step or is_last_update:
             step_eval_df: pl.DataFrame = evaluate(
                 cfg, norm_obs_env, agent, agent.device
             ).with_columns(pl.lit(global_step).alias("global_step"))
@@ -507,7 +510,7 @@ def train(
                 (global_step // cfg.eval_every_steps) + 1
             ) * cfg.eval_every_steps
 
-        if update % cfg.save_every == 0 or update == total_updates:
+        if update % cfg.save_every == 0 or is_last_update:
             _save_checkpoint(cfg, norm_obs_env, agent, tracker)
 
     return tracker.to_dataframes()

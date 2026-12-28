@@ -94,10 +94,6 @@ class PPO(BaseAgent):
             hidden_dims=self.cfg.hidden_dims,
         ).to(device)
 
-        if device.type == "cuda":
-            self.actor.compile()
-            self.critic.compile()
-
         self.actor_optimizer: optim.Adam = optim.Adam(
             self.actor.parameters(), lr=self.cfg.lr, eps=1e-5
         )
@@ -345,11 +341,10 @@ class PPO(BaseAgent):
             Dictionary mapping state keys to serializable objects.
 
         """
-        actor_mod = getattr(self.actor, "_orig_mod", self.actor)
-        critic_mod = getattr(self.critic, "_orig_mod", self.critic)
         return {
-            "actor": actor_mod.state_dict(),
-            "critic": critic_mod.state_dict(),
+            "global_step": self.global_step,
+            "actor": self.actor.state_dict(),
+            "critic": self.critic.state_dict(),
             "actor_optimizer": self.actor_optimizer.state_dict(),
             "critic_optimizer": self.critic_optimizer.state_dict(),
         }
@@ -361,9 +356,8 @@ class PPO(BaseAgent):
             state_dict: Dictionary containing all serializable agent state.
 
         """
-        actor_mod = getattr(self.actor, "_orig_mod", self.actor)
-        critic_mod = getattr(self.critic, "_orig_mod", self.critic)
-        actor_mod.load_state_dict(state_dict["actor"])
-        critic_mod.load_state_dict(state_dict["critic"])
+        self.global_step = int(state_dict.get("global_step", 0))
+        self.actor.load_state_dict(state_dict["actor"])
+        self.critic.load_state_dict(state_dict["critic"])
         self.actor_optimizer.load_state_dict(state_dict["actor_optimizer"])
         self.critic_optimizer.load_state_dict(state_dict["critic_optimizer"])

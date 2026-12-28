@@ -13,6 +13,7 @@ class BaseAgent(ABC):
 
     Attributes:
         device: Device on which the agent's tensors and networks reside.
+        global_step: Total environment interaction steps completed by the agent.
 
     """
 
@@ -24,6 +25,7 @@ class BaseAgent(ABC):
 
         """
         self.device: torch.device = device
+        self.global_step: int = 0
 
     @abstractmethod
     def state_dict(self) -> dict[str, Any]:
