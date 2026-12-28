@@ -7,28 +7,39 @@ from torch.distributions import Normal
 
 
 class MLP(nn.Module):
-    """MLP backbone for actor and critic networks."""
+    """MLP backbone with LayerNorm and SiLU for continuous-control RL."""
 
     def __init__(
-        self, input_dim: int, hidden_dim: int, output_dim: int, output_std: float = 0.01
+        self,
+        input_dim: int,
+        output_dim: int,
+        hidden_dims: tuple[int, ...] = (256, 256),
+        output_std: float = 0.01
     ) -> None:
         """Initialize the MLP backbone.
 
         Args:
             input_dim: Dimension of the input features.
-            hidden_dim: Dimension of the hidden layers.
             output_dim: Dimension of the output features.
+            hidden_dims: Dimension of the hidden layers.
             output_std: Orthogonal gain for the output layer weights.
 
         """
         super().__init__()
-        self.layer_1: nn.Linear = nn.Linear(input_dim, hidden_dim)
-        self.layer_2: nn.Linear = nn.Linear(hidden_dim, hidden_dim)
-        self.layer_3: nn.Linear = nn.Linear(hidden_dim, output_dim)
+        layers: list[nn.Module] = []
+        in_dim: int = input_dim
 
-        self._init_layer(self.layer_1, std=2**0.5)
-        self._init_layer(self.layer_2, std=2**0.5)
-        self._init_layer(self.layer_3, std=output_std)
+        for h_dim in hidden_dims:
+            linear = nn.Linear(input_dim, h_dim)
+            self._init_layer(linear, std=2**0.5)
+            layers.extend([linear, nn.LayerNorm(h_dim), nn.SiLU()])
+            in_dim = h_dim
+
+        out_layer = nn.Linear(in_dim, output_dim)
+        self._init_layer(out_layer, std=output_std)
+        layers.append(out_layer)
+
+        self.net: nn.Sequential = nn.Sequential(*layers)
 
     @staticmethod
     def _init_layer(layer: nn.Linear, std: float) -> None:
@@ -52,9 +63,7 @@ class MLP(nn.Module):
             Output tensor of shape (batch_size, output_dim)
 
         """
-        h_1: torch.Tensor = nn.functional.silu(self.layer_1(x))
-        h_2: torch.Tensor = nn.functional.silu(self.layer_2(h_1))
-        return self.layer_3(h_2)
+        return self.net(x)
 
 
 class GaussianActor(nn.Module):
@@ -64,7 +73,7 @@ class GaussianActor(nn.Module):
         self,
         state_dim: int,
         action_dim: int,
-        hidden_dim: int = 64,
+        hidden_dims: tuple[int, ...] = (256, 256),
         log_std_bounds: tuple[float, float] = (-5.0, 2.0),
     ) -> None:
         """Initialize the diagonal Gaussian policy network.
@@ -72,15 +81,15 @@ class GaussianActor(nn.Module):
         Args:
             state_dim: Dimension of the input features.
             action_dim: Dimension of the action space.
-            hidden_dim: Dimension of the hidden layers.
+            hidden_dims: Dimension of the hidden layers.
             log_std_bounds: Log standard deviation bounds.
 
         """
         super().__init__()
         self.backbone: MLP = MLP(
             input_dim=state_dim,
-            hidden_dim=hidden_dim,
             output_dim=action_dim,
+            hidden_dims=hidden_dims,
         )
         self.log_std: nn.Parameter = nn.Parameter(torch.zeros(action_dim))
         self.log_std_min: float
@@ -143,18 +152,20 @@ class GaussianActor(nn.Module):
 class ValueNetwork(MLP):
     """State-value critic network V(s)."""
 
-    def __init__(self, state_dim: int, hidden_dim: int = 64) -> None:
+    def __init__(
+            self, state_dim: int, hidden_dims: tuple[int, ...] = (256, 256)
+    ) -> None:
         """Initialize the state-value network.
 
         Args:
             state_dim: Dimension of the input features.
-            hidden_dim: Dimension of the hidden layers.
+            hidden_dims: Dimension of the hidden layers.
 
         """
         super().__init__(
             input_dim=state_dim,
-            hidden_dim=hidden_dim,
             output_dim=1,
+            hidden_dims=hidden_dims,
             output_std=1.0,
         )
 

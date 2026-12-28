@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 class PPOConfig:
     """Configuration for PPO agent."""
 
-    hidden_dim: int = 64
+    hidden_dims: tuple[int, ...] = (256, 256)
     log_std_bounds: tuple[float, float] = (-5.0, 2.0)
 
     gamma: float = 0.99
@@ -61,12 +61,12 @@ class PPO(BaseAgent):
         self.actor: GaussianActor = GaussianActor(
             state_dim=state_dim,
             action_dim=action_dim,
-            hidden_dim=self.cfg.hidden_dim,
+            hidden_dims=self.cfg.hidden_dims,
             log_std_bounds=self.cfg.log_std_bounds,
         ).to(device)
         self.critic: ValueNetwork = ValueNetwork(
             state_dim=state_dim,
-            hidden_dim=self.cfg.hidden_dim,
+            hidden_dims=self.cfg.hidden_dims,
         ).to(device)
 
         self.actor_optimizer: optim.Adam = optim.Adam(
@@ -135,12 +135,6 @@ class PPO(BaseAgent):
         buffer.normalize_advantages()
 
         total_samples: int = buffer.ptr * buffer.num_envs
-        expected_batches: int = (
-            total_samples + self.cfg.minibatch_size - 1
-        ) // self.cfg.minibatch_size
-
-        if expected_batches == 0:
-            return {}
 
         totals: dict[str, float] = {
             "policy_loss": 0.0,
@@ -158,12 +152,12 @@ class PPO(BaseAgent):
                 metrics: dict[str, float] = self._update_minibatch(batch)
                 for key, value in metrics.items():
                     totals[key] += value
-                epoch_kl += metrics["approx_kl"]
+                epoch_kl += metrics["approx_kl"] * batch.states.shape[0]
                 num_updates += 1
 
             if (
                 self.cfg.target_kl is not None
-                and (epoch_kl / expected_batches) > self.cfg.target_kl
+                and (epoch_kl / total_samples) > self.cfg.target_kl
             ):
                 break
 

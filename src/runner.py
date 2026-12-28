@@ -384,7 +384,9 @@ def render_eval(
         obs, _ = env.reset(seed=cfg.seed + 200 + ep)
         done: bool = False
         while not done:
-            norm_obs: np.ndarray = (obs - obs_mean) / np.sqrt(obs_var + eps)
+            norm_obs: np.ndarray = np.clip(
+                (obs - obs_mean) / np.sqrt(obs_var + eps), -10.0, 10.0
+            )
             obs_tensor: torch.Tensor = torch.tensor(
                 norm_obs, dtype=torch.float32, device=device
             ).unsqueeze(0)
