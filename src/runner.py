@@ -2,7 +2,8 @@
 """On-policy training, evaluation, and checkpoint utilities."""
 
 import logging
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +32,7 @@ class TrainConfig:
         buffer_size: Number of rollout steps per environment before each update.
         total_timesteps: Total environment interaction steps across training.
         save_every: Update interval for saving checkpoints and metrics.
+        eval_every_steps: Timestep interval for periodic deterministic evaluation.
         eval_episodes: Number of episodes used during deterministic evaluation.
         seed: Base random seed for environment resets.
         resume: Whether to resume training from an existing checkpoint.
@@ -43,6 +45,7 @@ class TrainConfig:
     buffer_size: int = 2048
     total_timesteps: int = 1_000_000
     save_every: int = 25
+    eval_every_steps: int = 20_000
     eval_episodes: int = 10
     seed: int = 42
     resume: bool = False
@@ -88,12 +91,98 @@ class TrainConfig:
         """
         return self.run_dir / "ppo_metrics.parquet"
 
+    @property
+    def eval_metrics_path(self) -> Path:
+        """Path to the periodic deterministic evaluation Parquet log.
+
+        Returns:
+            Path to the Polars Parquet evaluation metrics file.
+
+        """
+        return self.run_dir / "eval_metrics.parquet"
+
+
+@dataclass(frozen=True, slots=True)
+class _MetricsTracker:
+    """Track rolling episode statistics and per-update training/evaluation logs.
+
+    Attributes:
+        train_metrics: List of per-update training metric dictionaries.
+        eval_metrics:  List of periodic deterministic evaluation DataFrames.
+        recent_returns: Bounded deque storing the most recent episode returns.
+        recent_lengths: Bounded deque storing the most recent episode lengths.
+
+    """
+
+    train_metrics: list[dict[str, float | int]] = field(default_factory=list)
+    eval_metrics: list[pl.DataFrame] = field(default_factory=list)
+    recent_returns: deque[float] = field(default_factory=lambda: deque(maxlen=20))
+    recent_lengths: deque[int] = field(default_factory=lambda: deque(maxlen=20))
+
+    def record_rollout(
+        self,
+        update: int,
+        global_step: int,
+        ep_returns: list[float],
+        ep_lengths: list[int],
+        update_metrics: dict[str, float],
+    ) -> dict[str, float | int]:
+        """Update rolling episode stats and append a training metrics row.
+
+        Args:
+            update: Current policy update index.
+            global_step: Total environment interaction steps completed so far.
+            ep_returns: Episode returns completed during the current rollout.
+            ep_lengths: Episode lengths completed during the current rollout.
+            update_metrics: Dictionary of scalar loss and diagnostic metrics.
+
+        Returns:
+            Dictionary representing the newly recorded training metrics row.
+
+        """
+        self.recent_returns.extend(ep_returns)
+        self.recent_lengths.extend(ep_lengths)
+
+        mean_return: float = (
+            sum(self.recent_returns) / len(self.recent_returns)
+            if self.recent_returns
+            else float("nan")
+        )
+        mean_length: float = (
+            sum(self.recent_lengths) / len(self.recent_lengths)
+            if self.recent_lengths
+            else float("nan")
+        )
+
+        row: dict[str, float | int] = {
+            "update": update,
+            "global_step": global_step,
+            "mean_ep_return": mean_return,
+            "mean_ep_length": mean_length,
+            **update_metrics,
+        }
+        self.train_metrics.append(row)
+        return row
+
+    def to_dataframes(self) -> tuple[pl.DataFrame, pl.DataFrame]:
+        """Convert accumulated training and evaluation metrics into Polars DataFrames.
+
+        Returns:
+            Tuple of training metrics DataFrame and evaluation metrics DataFrame.
+
+        """
+        train_df: pl.DataFrame = pl.DataFrame(self.train_metrics)
+        eval_df: pl.DataFrame = (
+            pl.concat(self.eval_metrics) if self.eval_metrics else pl.DataFrame()
+        )
+        return train_df, eval_df
+
 
 def _resume_training(
     cfg: TrainConfig,
     norm_obs_env: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
-    train_metrics: list[dict[str, float | int]],
+    tracker: _MetricsTracker,
 ) -> tuple[int, int]:
     """Load checkpoint, environment stats, and prior metrics to resume training.
 
@@ -101,7 +190,8 @@ def _resume_training(
         cfg: Training configuration dataclass.
         norm_obs_env: Observation normalization wrapper to restore stats into.
         agent: PPO agent instance to load weights into.
-        train_metrics: List to extend with previously logged training metrics.
+        tracker: Metrics tracker instance to populate with prior training and
+            evaluation logs.
 
     Returns:
         Tuple of the next update index and the current global environment step.
@@ -126,7 +216,12 @@ def _resume_training(
 
     # noinspection bad-argument-type
     prev_df: pl.DataFrame = pl.read_parquet(cfg.metrics_path)
-    train_metrics.extend(prev_df.to_dicts())
+    tracker.train_metrics.extend(prev_df.to_dicts())
+
+    if cfg.eval_metrics_path.exists():
+        # noinspection bad-argument-type
+        tracker.eval_metrics.append(pl.read_parquet(cfg.eval_metrics_path))
+
     start_update = int(prev_df["update"][-1]) + 1
     global_step = int(prev_df["global_step"][-1])
     logger.info("Resumed from update %d (step %d)", start_update - 1, global_step)
@@ -216,7 +311,7 @@ def _save_checkpoint(
     cfg: TrainConfig,
     norm_obs_env: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
-    train_metrics: list[dict[str, float | int]],
+    tracker: _MetricsTracker
 ) -> None:
     """Persist agent weights, observation normalization stats, and metrics.
 
@@ -224,7 +319,7 @@ def _save_checkpoint(
         cfg: Training configuration dataclass.
         norm_obs_env: Observation normalization wrapper for saving/restoring stats.
         agent: PPO agent instance to train.
-        train_metrics: Training metrics dataclass.
+        tracker: Metrics tracker containing accumulated training and evaluation logs.
 
     """
     agent.save(cfg.ckpt_path)
@@ -236,8 +331,12 @@ def _save_checkpoint(
         },
         cfg.env_stats_path,
     )
+    train_df, eval_df = tracker.to_dataframes()
     # noinspection PyTypeChecker
-    pl.DataFrame(train_metrics).write_parquet(cfg.metrics_path)
+    train_df.write_parquet(cfg.metrics_path)
+    if not eval_df.is_empty():
+        # noinspection PyTypeChecker
+        eval_df.write_parquet(cfg.eval_metrics_path)
 
 
 def train(
@@ -246,7 +345,7 @@ def train(
     norm_obs_env: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
     buffer: RolloutBuffer,
-) -> pl.DataFrame:
+) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Run PPO training with optional checkpoint resume and Polars logging.
 
     Args:
@@ -260,45 +359,29 @@ def train(
         Polars DataFrame containing per-update training metrics.
 
     """
-    train_metrics: list[dict[str, float | int]] = []
+    tracker = _MetricsTracker()
     start_update, global_step = (
-        _resume_training(cfg, norm_obs_env, agent, train_metrics)
-        if cfg.resume
-        else (1, 0)
+        _resume_training(cfg, norm_obs_env, agent, tracker) if cfg.resume else (1, 0)
     )
 
+    next_eval_step: int = (
+        (global_step // cfg.eval_every_steps) + 1
+    ) * cfg.eval_every_steps
     total_updates: int = cfg.total_timesteps // (cfg.buffer_size * cfg.num_envs)
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
 
     obs, _ = env.reset(seed=cfg.seed + start_update)
-    recent_returns: list[float] = []
-    recent_lengths: list[int] = []
 
     for update in range(start_update, total_updates + 1):
         obs, ep_returns, ep_lengths = _collect_rollout(cfg, env, agent, buffer, obs)
-        recent_returns.extend(ep_returns)
-        recent_lengths.extend(ep_lengths)
         global_step += cfg.buffer_size * cfg.num_envs
-        update_metrics: dict[str, float] = agent.update(buffer, agent.get_value(obs))
-
-        mean_return: float = (
-            sum(recent_returns[-20:]) / len(recent_returns[-20:])
-            if recent_returns
-            else float("nan")
+        row = tracker.record_rollout(
+            update=update,
+            global_step=global_step,
+            ep_returns=ep_returns,
+            ep_lengths=ep_lengths,
+            update_metrics=agent.update(buffer, agent.get_value(obs)),
         )
-        mean_length: float = (
-            sum(recent_lengths[-20:]) / len(recent_lengths[-20:])
-            if recent_lengths
-            else float("nan")
-        )
-
-        train_metrics.append({
-            "update": update,
-            "global_step": global_step,
-            "mean_ep_return": mean_return,
-            "mean_ep_length": mean_length,
-            **update_metrics,
-        })
 
         if update % 10 == 0:
             logger.info(
@@ -306,15 +389,24 @@ def train(
                 update,
                 total_updates,
                 global_step,
-                mean_return,
-                mean_length,
-                update_metrics.get("approx_kl", 0.0),
+                row["mean_ep_return"],
+                row["mean_ep_length"],
+                row.get("approx_kl", 0.0)
             )
 
-        if update % cfg.save_every == 0 or update == total_updates:
-            _save_checkpoint(cfg, norm_obs_env, agent, train_metrics)
+        if global_step >= next_eval_step or update == total_updates:
+            step_eval_df: pl.DataFrame = evaluate(
+                cfg, norm_obs_env, agent, agent.device
+            ).with_columns(pl.lit(global_step).alias("global_step"))
+            tracker.eval_metrics.append(step_eval_df)
+            next_eval_step = (
+                (global_step // cfg.eval_every_steps) + 1
+            ) * cfg.eval_every_steps
 
-    return pl.DataFrame(train_metrics)
+        if update % cfg.save_every == 0 or update == total_updates:
+            _save_checkpoint(cfg, norm_obs_env, agent, tracker)
+
+    return tracker.to_dataframes()
 
 
 def evaluate(
