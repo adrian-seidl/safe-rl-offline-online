@@ -676,6 +676,7 @@ def run_suite(
     *,
     master_seed: int | None = None,
     render_last: bool = False,
+    overwrite: bool = False,
 ) -> pl.DataFrame:
     """Execute a multi-seed experiment suite for a given configuration.
 
@@ -684,6 +685,7 @@ def run_suite(
         seeds: List of seeds to run the experiment with.
         master_seed: Master seed used to sample this run's root seed.
         render_last: Whether to render the last run or not.
+        overwrite: Whether to delete existing run artifacts and rerun from scratch.
 
     Returns:
         Concatenated Polars DataFrame of test episode metrics across all seeds.
@@ -696,6 +698,17 @@ def run_suite(
 
     for seed in seeds:
         seed_cfg = replace(base_cfg, train=replace(base_cfg.train, seed=seed))
+
+        if overwrite and seed_cfg.run_dir.exists():
+            logger.info(
+                "[%s | %s] Overwriting existing run for seed %d",
+                seed_cfg.algo_name,
+                seed_cfg.config_hash,
+                seed,
+            )
+            for file in seed_cfg.run_dir.iterdir():
+                file.unlink()
+            seed_cfg.run_dir.rmdir()
 
         if seed_cfg.test_metrics_path.exists():
             logger.info(
