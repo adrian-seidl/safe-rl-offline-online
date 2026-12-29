@@ -117,6 +117,9 @@ class _MetricsTracker:
             if self.recent_costs
             else float("nan")
         )
+        cost_ratio: float = (
+            mean_cost / self.cost_limit if self.cost_limit > 0 else float("nan")
+        )
 
         row: dict[str, float | int] = {
             "seed": self.seed,
@@ -126,6 +129,7 @@ class _MetricsTracker:
             "mean_ep_length": mean_length,
             "mean_ep_cost": mean_cost,
             "violation_rate": violation_rate,
+            "cost_ratio": cost_ratio,
             **update_metrics,
         }
         self.train_metrics.append(row)
@@ -439,14 +443,16 @@ def train(
 
         if update % cfg.train.log_every == 0 or is_last_update:
             logger.info(
-                "Update %d/%d | Step %d | Return: %.1f | Cost: %.1f (Viol: %.0f%%) "
+                "Update %d/%d | Step %d | Return: %.1f "
+                "| Cost: %.1f (Viol: %.0f%% | Budget: %.0f%%) "
                 "| Length: %.1f | KL: %.4f",
                 update,
                 total_updates,
                 global_step,
                 row["mean_ep_return"],
                 row["mean_ep_cost"],
-                row["violation_rate"] * 100,
+                row["violation_rate"] * 100.0,
+                row["cost_ratio"] * 100.0,
                 row["mean_ep_length"],
                 row.get("approx_kl", 0.0)
             )
