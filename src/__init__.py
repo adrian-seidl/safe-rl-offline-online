@@ -11,7 +11,16 @@ from .configs import (
     TrainConfig,
 )
 from .ppo import PPO
-from .runner import evaluate, load_checkpoint, render_eval, train
+from .runner import (
+    evaluate,
+    load_checkpoint,
+    render_eval,
+    run_single,
+    run_suite,
+    save_run_manifest,
+    seed_everything,
+    train,
+)
 from .wrappers import make_env
 
 __all__ = [
@@ -27,5 +36,9 @@ __all__ = [
     "load_checkpoint",
     "make_env",
     "render_eval",
+    "run_single",
+    "run_suite",
+    "save_run_manifest",
+    "seed_everything",
     "train",
 ]

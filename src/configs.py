@@ -1,7 +1,9 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """Centralized configuration dataclasses for RL experiments."""
 
-from dataclasses import dataclass, field
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -162,6 +164,30 @@ class ExperimentConfig:
     algo_name: str = "ppo"
     device: str = "cpu"
 
+    @staticmethod
+    def sample_seeds(num_seeds: int, master_seed: int = 2026) -> list[int]:
+        """Deterministically sample N independent 31-bit seeds from a master seed.
+
+        Args:
+            num_seeds: Number of seeds to sample.
+            master_seed: Master seed controlling the reproducible seed sequence.
+
+        Returns:
+            List of non-negative 31-bit integer seeds.
+
+        Raises:
+            ValueError: If num_seeds < 1 or master_seed < 0.
+
+        """
+        if num_seeds < 1:
+            msg = f"num_seeds must be >= 1, got {num_seeds}."
+            raise ValueError(msg)
+        children = np.random.SeedSequence(master_seed).spawn(num_seeds)
+        return [
+            int(child.generate_state(1, dtype=np.uint32)[0] & 0x7FFF_FFFF)
+            for child in children
+        ]
+
     def phase_seed(self, phase: str, index: int = 0) -> int:
         """Derive a deterministic, statistically independent 31-bit seed for a phase.
 
@@ -188,6 +214,35 @@ class ExperimentConfig:
         return int(seq.generate_state(1, dtype=np.uint32)[0] & 0x7FFF_FFFF)
 
     @property
+    def config_hash(self) -> str:
+        """Short SHA-256 hash of experiment-defining hyperparameters.
+
+        Returns:
+            8-character lowercase hexadecimal digest.
+
+        """
+        ignored_train_keys: set[str] = {
+            "seed",
+            "resume",
+            "run_root",
+            "log_every",
+            "save_every",
+            "render_episodes"
+        }
+        payload: dict[str, object] = {
+            "algo_name": self.algo_name,
+            "env": asdict(self.env),
+            "ppo": asdict(self.ppo),
+            "train": {
+                k: v
+                for k, v in asdict(self.train).items()
+                if k not in ignored_train_keys
+            }
+        }
+        raw: str = json.dumps(payload, sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode()).hexdigest()[:8]
+
+    @property
     def run_dir(self) -> Path:
         """Directory storing checkpoints, environment stats, and metrics.
 
@@ -199,6 +254,7 @@ class ExperimentConfig:
             self.train.run_root
             / self.env.env_id.lower()
             / self.algo_name
+            / self.config_hash
             / f"seed_{self.train.seed}"
         )
 
@@ -261,3 +317,23 @@ class ExperimentConfig:
 
         """
         return self.run_dir / "eval_metrics.parquet"
+
+    @property
+    def test_metrics_path(self) -> Path:
+        """Path to the final deterministic test evaluation Parquet log.
+
+        Returns:
+            Path to the Polars Parquet test metrics file.
+
+        """
+        return self.run_dir / "test_metrics.parquet"
+
+    @property
+    def manifest_path(self) -> Path:
+        """Path to the human-readable JSON reproducibility manifest.
+
+        Returns:
+            Path to the JSON run manifest file.
+
+        """
+        return self.run_dir / "manifest.json"

@@ -1,9 +1,10 @@
 # Copyright (c) 2026 Adrian Valentin Josef Seidl
 """On-policy training, evaluation, and checkpoint utilities."""
 
+import json
 import logging
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import gymnasium as gym
@@ -12,13 +13,13 @@ import polars as pl
 import torch
 
 from .buffers import RolloutBuffer, Transition
+from .configs import ExperimentConfig
+from .ppo import PPO
 from .wrappers import make_env
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from .configs import ExperimentConfig
-    from .ppo import PPO
     from .wrappers import TorchVecEnvWrapper
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -45,6 +46,7 @@ class _MetricsTracker:
     """Track rolling episode statistics and per-update training/evaluation logs.
 
     Attributes:
+        seed: Root seed associated with the tracked run.
         cost_limit: Episodic cost budget threshold for computing violation rate.
         window_size: Maximum number of recent episodes retained for rolling means.
         train_metrics: List of per-update training metric dictionaries.
@@ -56,6 +58,7 @@ class _MetricsTracker:
 
     """
 
+    seed: int
     cost_limit: float
     window_size: int
     train_metrics: list[dict[str, float | int]] = field(default_factory=list)
@@ -116,6 +119,7 @@ class _MetricsTracker:
         )
 
         row: dict[str, float | int] = {
+            "seed": self.seed,
             "update": update,
             "global_step": global_step,
             "mean_ep_return": mean_return,
@@ -401,7 +405,9 @@ def train(
 
     """
     tracker = _MetricsTracker(
-        cost_limit=cfg.env.cost_limit, window_size=cfg.train.metrics_window
+        seed=cfg.train.seed,
+        cost_limit=cfg.env.cost_limit,
+        window_size=cfg.train.metrics_window,
     )
     start_update, global_step = (
         _resume_training(cfg, norm_obs_env, agent, tracker)
@@ -416,7 +422,6 @@ def train(
     total_updates: int = (cfg.train.total_timesteps + batch_size - 1) // batch_size
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
 
-    torch.manual_seed(cfg.phase_seed("train"))
     obs, _ = env.reset(seed=cfg.phase_seed("train", start_update))
 
     for update in range(start_update, total_updates + 1):
@@ -432,7 +437,7 @@ def train(
         )
         is_last_update: bool = update >= total_updates
 
-        if update % 10 == 0 or is_last_update:
+        if update % cfg.train.log_every == 0 or is_last_update:
             logger.info(
                 "Update %d/%d | Step %d | Return: %.1f | Cost: %.1f (Viol: %.0f%%) "
                 "| Length: %.1f | KL: %.4f",
@@ -441,7 +446,7 @@ def train(
                 global_step,
                 row["mean_ep_return"],
                 row["mean_ep_cost"],
-                row["violation_rate"],
+                row["violation_rate"] * 100,
                 row["mean_ep_length"],
                 row.get("approx_kl", 0.0)
             )
@@ -449,7 +454,10 @@ def train(
         if global_step >= next_eval_step or is_last_update:
             step_eval_df: pl.DataFrame = evaluate(
                 cfg, norm_obs_env, agent, agent.device
-            ).with_columns(pl.lit(global_step).alias("global_step"))
+            ).with_columns(
+                pl.lit(cfg.train.seed).alias("seed"),
+                pl.lit(global_step).alias("global_step"),
+            )
 
             if tracker.record_eval(step_eval_df):
                 _save_agent_and_stats(
@@ -556,3 +564,188 @@ def render_eval(
             done = bool(terminated or truncated)
 
     env.close()
+
+
+def seed_everything(seed: int) -> None:
+    """Seed PyTorch (CPU & CUDA) RNGs for reproducibility.
+
+    Args:
+        seed: Non-negative 31-bit integer seed.
+
+    """
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    torch.use_deterministic_algorithms(mode=True, warn_only=True)
+
+
+def save_run_manifest(cfg: ExperimentConfig, master_seed: int | None) -> None:
+    """Save exact resolved seeds and config so runs are reproducible standalone.
+
+    Args:
+        cfg: Experiment configuration for the current run.
+        master_seed: Master seed used to sample this run's root seed, if any.
+
+    """
+    cfg.run_dir.mkdir(parents=True, exist_ok=True)
+    manifest: dict[str, Any] = {
+        "config_hash": cfg.config_hash,
+        "master_seed": master_seed,
+        "root_seed": cfg.train.seed,
+        "resolved_seeds": {
+            "pytorch": cfg.phase_seed("train"),
+            "train_env_reset_update_1": cfg.phase_seed("train", 1),
+            "eval_env_reset": cfg.phase_seed("eval"),
+            "test_env_reset": cfg.phase_seed("test"),
+            "render_env_resets": [
+                cfg.phase_seed("render", ep)
+                for ep in range(cfg.train.render_episodes)
+            ],
+        },
+        "versions": {
+            "torch": torch.__version__,
+            "numpy": np.__version__,
+            "gymnasium": gym.__version__,
+            "polars": pl.__version__,
+        },
+        "config": asdict(cfg),
+    }
+    cfg.manifest_path.write_text(
+        json.dumps(manifest, indent=2, default=str), encoding="utf-8"
+    )
+
+
+def run_single(
+    cfg: ExperimentConfig | None = None,
+) -> tuple[
+    ExperimentConfig,
+    gym.wrappers.vector.NormalizeObservation,
+    PPO,
+]:
+    """Initialize components and run training for a single seed configuration.
+
+    Args:
+        cfg: Experiment configuration for the current run.
+
+    Returns:
+        Tuple of experiment configuration, observation normalizer, and trained agent.
+
+    Raises:
+        ValueError: If environment observation or action spaces lack shapes.
+
+    """
+    exp_cfg: ExperimentConfig = ExperimentConfig() if cfg is None else cfg
+    seed_everything(exp_cfg.phase_seed("train"))
+    device: torch.device = torch.device(exp_cfg.device)
+
+    env, norm_obs_env = make_env(exp_cfg.env, device=device)
+
+    obs_shape: tuple[int, ...] | None = env.single_observation_space.shape
+    action_shape: tuple[int, ...] | None = env.single_action_space.shape
+    if obs_shape is None or action_shape is None:
+        msg = "Environment spaces must have defined shapes."
+        raise ValueError(msg)
+
+    state_dim: int = obs_shape[0]
+    action_dim: int = action_shape[0]
+
+    agent: PPO = PPO(
+        state_dim=state_dim,
+        action_dim=action_dim,
+        device=device,
+        cfg=exp_cfg.ppo,
+    )
+    buffer: RolloutBuffer = RolloutBuffer(
+        buffer_size=exp_cfg.train.buffer_size,
+        state_dim=state_dim,
+        action_dim=action_dim,
+        device=device,
+        num_envs=exp_cfg.env.num_envs,
+    )
+
+    train(exp_cfg, env, norm_obs_env, agent, buffer)
+    env.close()
+    return exp_cfg, norm_obs_env, agent
+
+
+def run_suite(
+    base_cfg: ExperimentConfig,
+    seeds: list[int],
+    *,
+    master_seed: int | None = None,
+    render_last: bool = False,
+) -> pl.DataFrame:
+    """Execute a multi-seed experiment suite for a given configuration.
+
+    Args:
+        base_cfg: Experiment configuration for the current run.
+        seeds: List of seeds to run the experiment with.
+        master_seed: Master seed used to sample this run's root seed.
+        render_last: Whether to render the last run or not.
+
+    Returns:
+        Concatenated Polars DataFrame of test episode metrics across all seeds.
+
+    """
+    all_test_metrics: list[pl.DataFrame] = []
+    last_run: tuple[
+        ExperimentConfig, gym.wrappers.vector.NormalizeObservation, PPO
+    ] | None = None
+
+    for seed in seeds:
+        seed_cfg = replace(base_cfg, train=replace(base_cfg.train, seed=seed))
+
+        if seed_cfg.test_metrics_path.exists():
+            logger.info(
+                "[%s | %s] Skipping completed seed %d",
+                seed_cfg.algo_name,
+                seed_cfg.config_hash,
+                seed,
+            )
+            # noinspection PyTypeChecker
+            existing_df: pl.DataFrame = pl.read_parquet(
+                source=seed_cfg.test_metrics_path
+            )
+            all_test_metrics.append(existing_df)
+            continue
+
+        if seed_cfg.ckpt_path.exists() and seed_cfg.metrics_path.exists():
+            seed_cfg = replace(seed_cfg, train=replace(seed_cfg.train, resume=True))
+
+        logger.info(
+            "[%s | %s] Running seed %d",
+            seed_cfg.algo_name,
+            seed_cfg.config_hash,
+            seed,
+        )
+
+        save_run_manifest(seed_cfg, master_seed=master_seed)
+        run_cfg, run_norm_obs_env, run_agent = run_single(seed_cfg)
+
+        load_checkpoint(run_cfg, run_norm_obs_env, run_agent)
+        test_metrics: pl.DataFrame = evaluate(
+            run_cfg, run_norm_obs_env, run_agent, run_agent.device, test=True
+        ).with_columns(
+            pl.lit(seed).alias("seed"),
+            pl.lit(run_agent.global_step).alias("global_step"),
+        )
+        # noinspection PyTypeChecker
+        test_metrics.write_parquet(run_cfg.test_metrics_path)
+        all_test_metrics.append(test_metrics)
+        last_run = (run_cfg, run_norm_obs_env, run_agent)
+
+    summary_df: pl.DataFrame = pl.concat(all_test_metrics)
+    logger.info(
+        "[%s | %s] Summary across %d seeds:\n%s",
+        base_cfg.algo_name,
+        base_cfg.config_hash,
+        len(seeds),
+        summary_df.describe(),
+    )
+
+    if render_last and last_run is not None:
+        render_eval(*last_run, last_run[2].device)
+
+    return summary_df
