@@ -416,7 +416,8 @@ def train(
     total_updates: int = (cfg.train.total_timesteps + batch_size - 1) // batch_size
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
 
-    obs, _ = env.reset(seed=cfg.train.seed + start_update)
+    torch.manual_seed(cfg.phase_seed("train"))
+    obs, _ = env.reset(seed=cfg.phase_seed("train", start_update))
 
     for update in range(start_update, total_updates + 1):
         obs, stats = _collect_rollout(cfg, env, agent, buffer, obs)
@@ -473,6 +474,8 @@ def evaluate(
     train_norm_obs: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
     device: torch.device,
+    *,
+    test: bool = False,
 ) -> pl.DataFrame:
     """Run deterministic policy evaluation using frozen observation statistics.
 
@@ -481,6 +484,7 @@ def evaluate(
         train_norm_obs: Training observation normalizer providing frozen stats.
         agent: Trained PPO agent to evaluate.
         device: Target PyTorch device for environment tensors.
+        test: Whether to run final test evaluation instead of periodic validation.
 
     Returns:
         Polars DataFrame containing per-episode evaluation returns and lengths.
@@ -491,10 +495,14 @@ def evaluate(
     )
     eval_norm_obs.obs_rms = train_norm_obs.obs_rms
 
-    eval_obs, _ = eval_env.reset(seed=cfg.train.seed + cfg.train.eval_seed_offset)
+    phase: str = "test" if test else "eval"
+    num_episodes: int = (
+        cfg.train.test_episodes if test else cfg.train.eval_episodes
+    )
+    eval_obs, _ = eval_env.reset(seed=cfg.phase_seed(phase))
     eval_stats = _RolloutStats()
 
-    while len(eval_stats.returns) < cfg.train.eval_episodes:
+    while len(eval_stats.returns) < num_episodes:
         eval_action, _, _ = agent.get_action(eval_obs, deterministic=True)
         eval_obs, _, _, _, eval_info = eval_env.step(eval_action)
 
@@ -532,7 +540,7 @@ def render_eval(
     obs_clip: float = cfg.env.obs_clip
 
     for ep in range(cfg.train.render_episodes):
-        obs, _ = env.reset(seed=cfg.train.seed + cfg.train.render_seed_offset + ep)
+        obs, _ = env.reset(seed=cfg.phase_seed("render", ep))
         done: bool = False
         while not done:
             norm_obs: np.ndarray = np.clip(

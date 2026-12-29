@@ -4,6 +4,8 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
+
 
 @dataclass(frozen=True, slots=True)
 class EnvConfig:
@@ -24,7 +26,7 @@ class EnvConfig:
 
     env_id: str = "Hopper-v5"
     num_envs: int = 16
-    eval_num_envs: int = 11
+    eval_num_envs: int = 1
     gamma: float = 0.99
     obs_clip: float = 10.0
     reward_clip: float = 10.0
@@ -69,12 +71,8 @@ class ActorConfig(MLPConfig):
 class PPOConfig:
     """Configuration for PPO agent.
 
-    hidden_dims: Width of the hidden layers for actor and critic MLPs.
-    hidden_init_std: Orthogonal weight gain for hidden layers.
-    actor_output_std: Orthogonal weight gain for the actor output layer.
-    critic_output_std: Orthogonal weight gain for the critic output layer.
-    init_log_std: Initial value for learnable action log standard deviation.
-    log_std_bounds: Minimum and maximum clipping bounds for log standard deviation.
+    actor: Architecture and distribution configuration for the actor network.
+    critic: Architecture and initialization configuration for the critic network.
     gamma: Discount factor for future rewards.
     gae_lambda: Smoothing parameter for Generalized Advantage Estimation (GAE).
     advantage_eps: Numerical stability epsilon for advantage normalization.
@@ -125,10 +123,7 @@ class TrainConfig:
         eval_episodes: Number of episodes used during deterministic evaluation.
         test_episodes: Number of episodes used during final test evaluation.
         render_episodes: Number of episodes rendered in interactive evaluation.
-        seed: Base random seed for environment resets.
-        eval_seed_offset: Seed offset applied during interactive evaluation.
-        test_seed_offset: Seed offset applied during final test evaluation.
-        render_seed_offset: Seed offset applied during interactive rendering.
+        seed: Root random seed deterministically split across train/eval/render/test.
         resume: Whether to resume training from an existing checkpoint.
         run_root: Root directory for storing run outputs.
 
@@ -144,9 +139,6 @@ class TrainConfig:
     test_episodes: int = 20
     render_episodes: int = 3
     seed: int = 42
-    eval_seed_offset: int = 100
-    test_seed_offset: int = 400
-    render_seed_offset: int = 200
     resume: bool = False
     run_root: Path = Path("runs")
 
@@ -157,7 +149,7 @@ class ExperimentConfig:
 
     Attributes:
         env: Environment safety, normalization, and vectorization configuration.
-        ppo: PP agent network and optimization hyperparameters.
+        ppo: PPO agent network and optimization hyperparameters.
         train: Training loop, checkpointing, and evaluation settings.
         algo_name: Algorithm identifier used for naming run directories and files.
         device: Target compute device string ("cpu" or "cuda").
@@ -170,6 +162,31 @@ class ExperimentConfig:
     algo_name: str = "ppo"
     device: str = "cpu"
 
+    def phase_seed(self, phase: str, index: int = 0) -> int:
+        """Derive a deterministic, statistically independent 31-bit seed for a phase.
+
+        Args:
+            phase: Execution phase ("train", "eval", "render", or "test").
+            index: Optional sub-index within the phase (e.g., update or episode).
+
+        Returns:
+            Deterministic non-negative integer seed for Gymnasium environments.
+
+        Raises:
+            ValueError: If phase is unknown or index is negative.
+
+        """
+        phases: tuple[str, ...] = ("train", "eval", "render", "test")
+        if phase not in phases:
+            msg = f"Phase '{phase}' is not supported. Expected one of {phases}."
+            raise ValueError(msg)
+        if index < 0:
+            msg = f"Index '{index}' is not supported. Expected positive integer."
+            raise ValueError(msg)
+
+        seq = np.random.SeedSequence((self.train.seed, phases.index(phase), index))
+        return int(seq.generate_state(1, dtype=np.uint32)[0] & 0x7FFF_FFFF)
+
     @property
     def run_dir(self) -> Path:
         """Directory storing checkpoints, environment stats, and metrics.
@@ -178,7 +195,12 @@ class ExperimentConfig:
             Path to the environment-specific run directory.
 
         """
-        return self.train.run_root / self.env.env_id.lower() / self.algo_name
+        return (
+            self.train.run_root
+            / self.env.env_id.lower()
+            / self.algo_name
+            / f"seed_{self.train.seed}"
+        )
 
     @property
     def ckpt_path(self) -> Path:
