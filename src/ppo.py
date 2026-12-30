@@ -198,16 +198,21 @@ class PPO(BaseAgent):
         if total_samples == 0:
             return {}
 
-        totals: dict[str, float] = {}
+        totals: dict[str, torch.Tensor] = {}
         num_updates: int = 0
 
         for _ in range(self.cfg.update_epochs):
-            epoch_kl: float = 0.0
+            epoch_kl: torch.Tensor = torch.zeros(
+                (), dtype=torch.float32, device=self.device
+            )
 
             for batch in buffer.get_batches(minibatch_size=self.cfg.minibatch_size):
-                metrics: dict[str, float] = self._update_minibatch(batch)
+                metrics: dict[str, torch.Tensor] = self._update_minibatch(batch)
                 for key, value in metrics.items():
-                    totals[key] = totals.get(key, 0.0) + value
+                    if key in totals:
+                        totals[key] += value
+                    else:
+                        totals[key] = value
                 epoch_kl += metrics["approx_kl"] * batch.states.shape[0]
                 num_updates += 1
 
@@ -220,12 +225,12 @@ class PPO(BaseAgent):
         if num_updates == 0:
             return {}
 
-        return {key: value / num_updates for key, value in totals.items()}
+        return {key: (value / num_updates).item() for key, value in totals.items()}
 
     def _update_minibatch(
         self,
         batch: RolloutBatch,
-    ) -> dict[str, float]:
+    ) -> dict[str, torch.Tensor]:
         """Update the actor and critic networks using a minibatch of experiences.
 
         Args:
@@ -256,11 +261,11 @@ class PPO(BaseAgent):
         )
 
         return {
-            "policy_loss": policy_loss,
-            "value_loss": value_loss.item(),
-            "entropy": entropy,
-            "approx_kl": approx_kl,
-            "clip_fraction": clip_fraction,
+            "policy_loss": policy_loss.detach(),
+            "value_loss": value_loss.detach(),
+            "entropy": entropy.detach(),
+            "approx_kl": approx_kl.detach(),
+            "clip_fraction": clip_fraction.detach(),
         }
 
     def _compute_actor_loss(
@@ -269,7 +274,7 @@ class PPO(BaseAgent):
         actions: torch.Tensor,
         old_log_probs: torch.Tensor,
         advantages: torch.Tensor,
-    ) -> tuple[torch.Tensor, float, float, float, float]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute the actor loss using PPO's clipped objective.
 
         Args:
@@ -305,17 +310,17 @@ class PPO(BaseAgent):
         actor_loss: torch.Tensor = policy_loss - self.cfg.entropy_coef * entropy
 
         with torch.no_grad():
-            approx_kl: float = ((ratio - 1.0) - log_ratio).mean().item()
-            clip_fraction: float = (
-                ((ratio - 1.0).abs() > self.cfg.clip_epsilon).float().mean().item()
+            approx_kl: torch.Tensor = ((ratio - 1.0) - log_ratio).mean()
+            clip_fraction: torch.Tensor = (
+                ((ratio - 1.0).abs() > self.cfg.clip_epsilon).float().mean()
             )
 
         return (
             actor_loss,
-            policy_loss.item(),
-            entropy.item(),
-            approx_kl,
-            clip_fraction,
+            policy_loss.detach(),
+            entropy.detach(),
+            approx_kl.detach(),
+            clip_fraction.detach(),
         )
 
     def _compute_critic_loss(

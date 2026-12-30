@@ -179,7 +179,7 @@ class TorchVecEnvWrapper(gym.vector.VectorWrapper):
         )
 
     def _to_tensor(
-        self, array: np.ndarray, dtype: torch.dtype = torch.float32
+        self, array: np.ndarray, dtype: torch.dtype = np.float32
     ) -> torch.Tensor:
         """Convert a NumPy array to a tensor on self.device.
 

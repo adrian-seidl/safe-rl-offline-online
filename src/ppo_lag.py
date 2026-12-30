@@ -32,7 +32,7 @@ class PPOLag(PPO):
         state_dim: int,
         action_dim: int,
         device: torch.device,
-        cfg: PPOLagConfig | None = None,
+        cfg: AgentConfig | None = None,
         *,
         cost_limit: float = float("inf"),
     ) -> None:
@@ -74,7 +74,6 @@ class PPOLag(PPO):
         self.lagrangian_multiplier: float = max(0.0, self.cfg.lagrangian.init_lambda)
         self._integral: float = self.lagrangian_multiplier
         self._prev_cost: float | None = None
-        self._env_ep_costs: torch.Tensor | None = None
 
     @override
     def set_lr_progress(self, progress_remaining: float) -> None:
@@ -173,9 +172,10 @@ class PPOLag(PPO):
             cost_gamma=self.cfg.cost_gamma,
             cost_gae_lambda=self.cfg.cost_gae_lambda,
         )
+        buffer.normalize_advantages(eps=self.cfg.advantage_eps, normalize_cost=True)
 
     @override
-    def _update_minibatch(self, batch: RolloutBatch) -> dict[str, float]:
+    def _update_minibatch(self, batch: RolloutBatch) -> dict[str, torch.Tensor]:
         """Update actor with Lagrangian-penalized advantages, plus both critics.
 
         Args:
@@ -185,12 +185,14 @@ class PPOLag(PPO):
             Dictionary containing the updated metrics for this minibatch.
 
         """
-        lam: float = self.lagrangian_multiplier
+        lam: torch.Tensor = torch.tensor(
+           self.lagrangian_multiplier, dtype=torch.float32, device=self.device
+        )
         combined_adv: torch.Tensor = (
             batch.advantages - lam * batch.cost_advantages
         ) / (1.0 + lam)
 
-        metrics: dict[str, float] = super()._update_minibatch(
+        metrics: dict[str, torch.Tensor] = super()._update_minibatch(
             replace(batch, advantages=combined_adv)
         )
 
@@ -203,7 +205,7 @@ class PPOLag(PPO):
             self.cost_critic.parameters(),
         )
 
-        metrics["cost_value_loss"] = cost_value_loss.item()
+        metrics["cost_value_loss"] = cost_value_loss.detach()
         metrics["lagrangian_multiplier"] = lam
         return metrics
 
