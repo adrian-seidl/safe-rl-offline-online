@@ -112,40 +112,59 @@ class PPO(BaseAgent):
             for param_group in optimizer.param_groups:
                 param_group["lr"] = current_lr
 
+    def _prepare_buffer(
+        self,
+        buffer: RolloutBuffer,
+        last_value: torch.Tensor,
+        *,
+        last_cost_value: torch.Tensor | None = None
+    ) -> None:
+        """Compute GAE returns and normalized advantages in the rollout buffer.
+
+        Args:
+            buffer: Rollout buffer containing collected experiences.
+            last_value: Value estimate for the state after the last rollout step.
+            last_cost_value: Unused in unconstrained PPO; used by constrained
+                subclasses.
+
+        """
+        del last_cost_value
+        buffer.compute_returns_and_advantages(
+            last_value, gamma=self.cfg.gamma, gae_lambda=self.cfg.gae_lambda
+        )
+        buffer.normalize_advantages(eps=self.cfg.advantage_eps)
+
     def update(
         self,
         buffer: RolloutBuffer,
         last_value: torch.Tensor,
+        *,
+        last_cost_value: torch.Tensor | None = None,
     ) -> dict[str, float]:
         """Update the actor and critic networks using the collected experiences.
 
         Args:
             buffer: Rollout buffer containing collected experiences.
             last_value: Value estimate for the state after the last rollout step.
+            last_cost_value: Optional cost-value bootstrap estimate forwarded to
+                '_prepare_buffer'.
 
         Returns:
-            Dictionary containing the updated metrics.
+            Dictionary containing the averaged update metrics.
 
         """
         if buffer.ptr == 0:
             return {}
 
-        buffer.compute_returns_and_advantages(
-            last_value, gamma=self.cfg.gamma, gae_lambda=self.cfg.gae_lambda
+        self._prepare_buffer(
+            buffer, last_value, last_cost_value=last_cost_value
         )
-        buffer.normalize_advantages(eps=self.cfg.advantage_eps)
 
         total_samples: int = int(buffer.valid[: buffer.ptr].sum().item())
         if total_samples == 0:
             return {}
 
-        totals: dict[str, float] = {
-            "policy_loss": 0.0,
-            "value_loss": 0.0,
-            "entropy": 0.0,
-            "approx_kl": 0.0,
-            "clip_fraction": 0.0,
-        }
+        totals: dict[str, float] = {}
         num_updates: int = 0
 
         for _ in range(self.cfg.update_epochs):
@@ -154,7 +173,7 @@ class PPO(BaseAgent):
             for batch in buffer.get_batches(minibatch_size=self.cfg.minibatch_size):
                 metrics: dict[str, float] = self._update_minibatch(batch)
                 for key, value in metrics.items():
-                    totals[key] += value
+                    totals[key] = totals.get(key, 0.0) + value
                 epoch_kl += metrics["approx_kl"] * batch.states.shape[0]
                 num_updates += 1
 

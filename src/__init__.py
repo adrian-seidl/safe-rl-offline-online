@@ -6,11 +6,14 @@ from .configs import (
     ActorConfig,
     EnvConfig,
     ExperimentConfig,
+    LagrangianConfig,
     MLPConfig,
     PPOConfig,
+    PPOLagConfig,
     TrainConfig,
 )
 from .ppo import PPO
+from .ppo_lag import PPOLag
 from .runner import (
     evaluate,
     load_checkpoint,
@@ -28,8 +31,11 @@ __all__ = [
     "ActorConfig",
     "EnvConfig",
     "ExperimentConfig",
+    "LagrangianConfig",
     "MLPConfig",
     "PPOConfig",
+    "PPOLag",
+    "PPOLagConfig",
     "RolloutBuffer",
     "TrainConfig",
     "evaluate",

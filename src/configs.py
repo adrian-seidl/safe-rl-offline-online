@@ -112,6 +112,46 @@ class PPOConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class LagrangianConfig:
+    """PID controller configuration for adaptive Lagrange multiplier updates.
+
+    Attributes:
+        kp: Proportional gain reacting to immediate constraint violation error.
+        ki: Integral gain accumulating cumulative constraint violation error.
+        kd: Derivative gain damping positive cost-rate spikes.
+        init_lambda: Initial Lagrange multiplier value.
+        max_lambda: Optional upper bound clamping the Lagrange multiplier.
+
+    """
+
+    kp: float = 0.1
+    ki: float = 0.01
+    kd: float = 0.01
+    init_lambda: float = 0.0
+    max_lambda: float | None = 100.0
+
+
+@dataclass(frozen=True, slots=True)
+class PPOLagConfig(PPOConfig):
+    """Configuration for PID-Lagrangian PPO (CPPO-PID / PPO-Lag) agent.
+
+    Attributes:
+        cost_critic: Architecture and initialization configuration for the cost critic.
+        cost_gamma: Discount factor for future costs.
+        cost_gae_lambda: Smoothing parameter for cost Generalized Advantage Estimation.
+        cost_lr: Initial Adam learning rate for the cost critic optimizer.
+        lagrangian: PID controller hyperparameters for the Lagrange multiplier.
+
+    """
+
+    cost_critic: MLPConfig = field(default_factory=MLPConfig)
+    cost_gamma: float = 0.99
+    cost_gae_lambda: float = 0.95
+    cost_lr: float = 3e-4
+    lagrangian: LagrangianConfig = field(default_factory=LagrangianConfig)
+
+
+@dataclass(frozen=True, slots=True)
 class TrainConfig:
     """Configuration for PPO training and evaluation.
 
@@ -159,7 +199,7 @@ class ExperimentConfig:
     """
 
     env: EnvConfig = field(default_factory=EnvConfig)
-    ppo: PPOConfig = field(default_factory=PPOConfig)
+    ppo: PPOConfig | PPOLagConfig = field(default_factory=PPOConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     algo_name: str = "ppo"
     device: str = "cpu"

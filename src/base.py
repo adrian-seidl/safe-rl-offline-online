@@ -60,7 +60,7 @@ class BaseAgent(ABC):
         """Load the full agent checkpoint from disk onto self.device.
 
         Args:
-            filename: Path to load the agent checkpoint to disk.
+            filename: Path to load the agent checkpoint from disk.
 
         """
         checkpoint: dict[str, Any] = torch.load(

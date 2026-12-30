@@ -55,6 +55,7 @@ class _MetricsTracker:
         recent_lengths: Bounded deque storing the most recent episode lengths.
         recent_costs: Bounded deque storing the most recent episode costs.
         best_eval_return: Highest mean deterministic evaluation return recorded so far.
+        best_eval_feasible: Whether a constraint-satisfying checkpoint has been seen.
 
     """
 
@@ -67,6 +68,7 @@ class _MetricsTracker:
     recent_lengths: deque[int] = field(init=False)
     recent_costs: deque[float] = field(init=False)
     best_eval_return: float = float("-inf")
+    best_eval_feasible: bool = False
 
     def __post_init__(self) -> None:
         """Initialize bounded deques using configured window_size."""
@@ -147,12 +149,27 @@ class _MetricsTracker:
         """
         self.eval_metrics.append(eval_df)
         returns: list[float] = eval_df["return"].to_list()
+        costs: list[float] = eval_df["cost"].to_list()
         if not returns:
             return False
 
         mean_return: float = sum(returns) / len(returns)
-        if mean_return > self.best_eval_return:
-            self.best_eval_return = mean_return
+        mean_cost: float = sum(costs) / len(costs)
+
+        if not (0.0 < self.cost_limit < float("inf")):
+            if mean_return > self.best_eval_return:
+                self.best_eval_return = mean_return
+                return True
+            return False
+
+        is_feasible: bool = mean_cost < self.cost_limit
+        if is_feasible:
+            if not self.best_eval_feasible or mean_return > self.best_eval_return:
+                self.best_eval_feasible = True
+                self.best_eval_return = mean_return
+                return True
+        elif not self.best_eval_feasible and -mean_cost > self.best_eval_return:
+            self.best_eval_return = -mean_cost
             return True
         return False
 
@@ -207,11 +224,26 @@ def _resume_training(
         prev_eval_df: pl.DataFrame = pl.read_parquet(cfg.eval_metrics_path)
         tracker.eval_metrics.append(prev_eval_df)
         grouped: pl.DataFrame = prev_eval_df.group_by("global_step").agg(
-            pl.col("return").mean()
+            pl.col("return").mean().alias("mean_return"),
+            pl.col("cost").mean().alias("mean_cost"),
         )
-        step_means: list[float] = grouped["return"].to_list()
-        if step_means:
-            tracker.best_eval_return = max(step_means)
+        if not grouped.is_empty():
+            feasible_df: pl.DataFrame = grouped.filter(
+                pl.col("mean_cost") <= cfg.env.cost_limit
+            )
+            if not feasible_df.is_empty():
+                tracker.best_eval_feasible = True
+                tracker.best_eval_return = float(
+                    feasible_df.select(pl.col("mean_return").max()).item()
+                )
+            elif 0.0 < cfg.env.cost_limit < float("inf"):
+                tracker.best_eval_return = -float(
+                    feasible_df.select(pl.col("mean_cost").max()).item()
+                )
+            else:
+                tracker.best_eval_return = -float(
+                    feasible_df.select(pl.col("mean_return").max()).item()
+                )
 
     start_update = int(prev_df["update"][-1]) + 1
     global_step = int(prev_df["global_step"][-1])
@@ -528,6 +560,10 @@ def evaluate(
         "return": eval_stats.returns,
         "cost": eval_stats.costs,
         "violation": [c > cfg.env.cost_limit for c in eval_stats.costs],
+        "cost_ratio": [
+            c / cfg.env.cost_limit if cfg.env.cost_limit > 0 else float("nan")
+            for c in eval_stats.costs
+        ],
         "length": eval_stats.lengths,
     })
 
