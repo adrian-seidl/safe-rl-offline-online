@@ -397,7 +397,7 @@ class RolloutBuffer:
             if cost_adv.numel() > 1:
                 self.cost_advantages[: self.ptr][valid_mask] = (
                     cost_adv - cost_adv.mean()
-                ) / (cost_adv.std() + eps)
+                )
 
     def get_batches(self, minibatch_size: int) -> Iterator[RolloutBatch]:
         """Yield batches of transitions from the buffer.
@@ -441,7 +441,7 @@ class RolloutBuffer:
         )
 
         for start in range(0, indices.numel(), minibatch_size):
-            batch_idx: torch.Tensor = indices[start : start + minibatch_size]
+            batch_idx: torch.Tensor = indices[start: start + minibatch_size]
             yield RolloutBatch(
                 states=states[batch_idx],
                 actions=actions[batch_idx],

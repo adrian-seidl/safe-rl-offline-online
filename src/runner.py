@@ -13,8 +13,9 @@ import polars as pl
 import torch
 
 from .buffers import RolloutBuffer, Transition
-from .configs import ExperimentConfig
+from .configs import AgentConfig, ExperimentConfig, PPOConfig, PPOLagConfig
 from .ppo import PPO
+from .ppo_lag import PPOLag
 from .wrappers import make_env
 
 if TYPE_CHECKING:
@@ -23,6 +24,11 @@ if TYPE_CHECKING:
     from .wrappers import TorchVecEnvWrapper
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+_AGENT_REGISTRY: dict[type[AgentConfig], type[PPO]] = {
+    PPOConfig: PPO,
+    PPOLagConfig: PPOLag,
+}
 
 
 @dataclass(slots=True)
@@ -162,7 +168,7 @@ class _MetricsTracker:
                 return True
             return False
 
-        is_feasible: bool = mean_cost < self.cost_limit
+        is_feasible: bool = mean_cost <= self.cost_limit
         if is_feasible:
             if not self.best_eval_feasible or mean_return > self.best_eval_return:
                 self.best_eval_feasible = True
@@ -238,11 +244,11 @@ def _resume_training(
                 )
             elif 0.0 < cfg.env.cost_limit < float("inf"):
                 tracker.best_eval_return = -float(
-                    feasible_df.select(pl.col("mean_cost").max()).item()
+                    grouped.select(pl.col("mean_cost").min()).item()
                 )
             else:
-                tracker.best_eval_return = -float(
-                    feasible_df.select(pl.col("mean_return").max()).item()
+                tracker.best_eval_return = float(
+                    grouped.select(pl.col("mean_return").max()).item()
                 )
 
     start_update = int(prev_df["update"][-1]) + 1
@@ -305,9 +311,11 @@ def _collect_rollout(
 
     for _ in range(cfg.train.buffer_size):
         action, log_prob, value = agent.get_action(obs)
+        cost_value: torch.Tensor | None = agent.get_cost_value(obs)
         next_obs, reward, terminated, truncated, info = env.step(action)
 
         final_value: torch.Tensor = agent.get_value(next_obs)
+        final_cost_value: torch.Tensor | None = agent.get_cost_value(next_obs)
 
         buffer.add(
             Transition(
@@ -320,6 +328,9 @@ def _collect_rollout(
                 value=value,
                 final_value=final_value,
                 valid=info.get("valid_mask"),
+                cost=info.get("cost"),
+                cost_value=cost_value,
+                final_cost_value=final_cost_value,
             )
         )
 
@@ -460,19 +471,35 @@ def train(
         global_step += batch_size
         agent.global_step = global_step
         agent.set_lr_progress(1.0 - (update - 1) / total_updates)
+
+        rollout_cost: float = (
+            sum(stats.costs) / len(stats.costs) if stats.costs else float("nan")
+        )
+        update_metrics: dict[str, float] = agent.update(
+                buffer,
+                agent.get_value(obs),
+                last_cost_value=agent.get_cost_value(obs),
+                rollout_cost=rollout_cost,
+            )
+
         row = tracker.record_rollout(
             update=update,
             global_step=global_step,
             stats=stats,
-            update_metrics=agent.update(buffer, agent.get_value(obs)),
+            update_metrics=update_metrics,
         )
         is_last_update: bool = update >= total_updates
 
         if update % cfg.train.log_every == 0 or is_last_update:
+            lam_str: str = (
+                f" | Lambda: {row['lagrangian_multiplier']:.2f}"
+                if "lagrangian_multiplier" in row
+                else ""
+            )
             logger.info(
                 "Update %d/%d | Step %d | Return: %.1f "
                 "| Cost: %.1f (Viol: %.0f%% | Budget: %.0f%%) "
-                "| Length: %.1f | KL: %.4f",
+                "| Length: %.1f | KL: %.4f%s",
                 update,
                 total_updates,
                 global_step,
@@ -482,6 +509,7 @@ def train(
                 row["cost_ratio"] * 100.0,
                 row["mean_ep_length"],
                 row.get("approx_kl", 0.0),
+                lam_str,
             )
 
         if global_step >= next_eval_step or is_last_update:
@@ -683,11 +711,13 @@ def run_single(
     state_dim: int = obs_shape[0]
     action_dim: int = action_shape[0]
 
-    agent: PPO = PPO(
+    agent_cls: type[PPO] = _AGENT_REGISTRY[type(exp_cfg.agent)]
+    agent: PPO = agent_cls(
         state_dim=state_dim,
         action_dim=action_dim,
         device=device,
-        cfg=exp_cfg.ppo,
+        cfg=exp_cfg.agent,
+        cost_limit=exp_cfg.env.cost_limit,
     )
     buffer: RolloutBuffer = RolloutBuffer(
         buffer_size=exp_cfg.train.buffer_size,

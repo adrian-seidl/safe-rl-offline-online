@@ -3,12 +3,12 @@
 
 import math
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 import torch
 from torch import nn
 
-from .configs import PPOLagConfig
+from .configs import AgentConfig, PPOLagConfig
 from .networks import ValueNetwork
 from .ppo import PPO
 
@@ -33,6 +33,8 @@ class PPOLag(PPO):
         action_dim: int,
         device: torch.device,
         cfg: PPOLagConfig | None = None,
+        *,
+        cost_limit: float = float("inf"),
     ) -> None:
         """Initialize actor, reward critic, cost critic, and PID dual state.
 
@@ -41,9 +43,16 @@ class PPOLag(PPO):
             action_dim: Dimensionality of the continuous action space.
             device: PyTorch device on which models and tensors reside.
             cfg: Optional PID-Lagrangian PPO hyperparameter configuration.
+            cost_limit: Episodic cost budget threshold for PID dual control.
+
+        Raises:
+            TypeError: If 'cfg' is not a 'PPOLagConfig' instance.
 
         """
-        lag_cfg: PPOLagConfig = PPOLagConfig() if cfg is None else cfg
+        lag_cfg: AgentConfig = PPOLagConfig() if cfg is None else cfg
+        if not isinstance(lag_cfg, PPOLagConfig):
+            msg = f"Expected PPOLagConfig, got {type(lag_cfg).__name__}"
+            raise TypeError(msg)
         super().__init__(
             state_dim=state_dim,
             action_dim=action_dim,
@@ -51,6 +60,7 @@ class PPOLag(PPO):
             cfg=lag_cfg,
         )
         self.cfg: PPOLagConfig = lag_cfg
+        self.cost_limit: float = cost_limit
 
         self.cost_critic: ValueNetwork = ValueNetwork(
             state_dim=state_dim, cfg=self.cfg.cost_critic
@@ -64,7 +74,9 @@ class PPOLag(PPO):
         self.lagrangian_multiplier: float = max(0.0, self.cfg.lagrangian.init_lambda)
         self._integral: float = self.lagrangian_multiplier
         self._prev_cost: float | None = None
+        self._env_ep_costs: torch.Tensor | None = None
 
+    @override
     def set_lr_progress(self, progress_remaining: float) -> None:
         """Anneal actor, reward critic and cost critic learning rates.
 
@@ -80,6 +92,7 @@ class PPOLag(PPO):
         for param_group in self.cost_critic_optimizer.param_groups:
             param_group["lr"] = self.cfg.cost_lr * clamped
 
+    @override
     @torch.no_grad()
     def get_cost_value(self, state: torch.Tensor) -> torch.Tensor:
         """Evaluate the state cost-value function without tracking gradients.
@@ -124,12 +137,14 @@ class PPOLag(PPO):
         if pid.max_lambda is not None:
             self.lagrangian_multiplier = min(pid.max_lambda, self.lagrangian_multiplier)
 
+    @override
     def _prepare_buffer(
         self,
         buffer: RolloutBuffer,
         last_value: torch.Tensor,
         *,
         last_cost_value: torch.Tensor | None = None,
+        rollout_cost: float = float("nan"),
     ) -> None:
         """Compute reward and cost GAE returns/advantages and normalize them.
 
@@ -137,6 +152,7 @@ class PPOLag(PPO):
             buffer: Rollout buffer containing collected experiences and costs.
             last_value: Reward value estimate after the last rollout step.
             last_cost_value: Cost value estimate after the last rollout step.
+            rollout_cost: Mean episodic cost over completed episodes in the rollout.
 
         Raises:
             ValueError: If 'last_cost_value' is None.
@@ -145,6 +161,9 @@ class PPOLag(PPO):
         if last_cost_value is None:
             msg = "last_cost_value must be provided for PPOLag updates."
             raise ValueError(msg)
+
+        if math.isfinite(self.cost_limit):
+            self.update_lagrangian(rollout_cost, self.cost_limit)
 
         buffer.compute_returns_and_advantages(
             last_value,
@@ -155,6 +174,7 @@ class PPOLag(PPO):
             cost_gae_lambda=self.cfg.cost_gae_lambda,
         )
 
+    @override
     def _update_minibatch(self, batch: RolloutBatch) -> dict[str, float]:
         """Update actor with Lagrangian-penalized advantages, plus both critics.
 
@@ -174,7 +194,7 @@ class PPOLag(PPO):
             replace(batch, advantages=combined_adv)
         )
 
-        cost_value_loss = torch.Tensor = 0.5 * nn.functional.mse_loss(
+        cost_value_loss: torch.Tensor = 0.5 * nn.functional.mse_loss(
             self.cost_critic(batch.states), batch.cost_returns
         )
         self._step_optimizer(
@@ -187,6 +207,7 @@ class PPOLag(PPO):
         metrics["lagrangian_multiplier"] = lam
         return metrics
 
+    @override
     def state_dict(self) -> dict[str, Any]:
         """Return a dictionary containing all serializable agent and dual state.
 
@@ -204,6 +225,7 @@ class PPOLag(PPO):
         })
         return state
 
+    @override
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         """Restore agent and PID dual state from a state dictionary.
 

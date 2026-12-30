@@ -5,6 +5,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 
@@ -70,7 +71,22 @@ class ActorConfig(MLPConfig):
 
 
 @dataclass(frozen=True, slots=True)
-class PPOConfig:
+class AgentConfig:
+    """Base hyperparameter configuration shared across RL agents.
+
+    Attributes:
+        lr: Base learning rate for network optimizers.
+        adam_eps: Numerical stability epsilon for Adam optimizers.
+
+    """
+
+    algo_name: ClassVar[str] = "agent"
+    lr: float = 3e-4
+    adam_eps: float = 1e-5
+
+
+@dataclass(frozen=True, slots=True)
+class PPOConfig(AgentConfig):
     """Configuration for PPO agent.
 
     actor: Architecture and distribution configuration for the actor network.
@@ -78,8 +94,6 @@ class PPOConfig:
     gamma: Discount factor for future rewards.
     gae_lambda: Smoothing parameter for Generalized Advantage Estimation (GAE).
     advantage_eps: Numerical stability epsilon for advantage normalization.
-    lr: Initial Adam learning rate for actor and critic optimizers.
-    adam_eps: Epsilon parameter for Adam optimizers.
     anneal_lr: Whether to linearly anneal the learning rate to zero over training.
     update_epochs: Number of passes over the rollout buffer per update.
     minibatch_size: Number of transitions per gradient update minibatch.
@@ -91,6 +105,8 @@ class PPOConfig:
 
     """
 
+    algo_name: ClassVar[str] = "ppo"
+
     actor: ActorConfig = field(default_factory=ActorConfig)
     critic: MLPConfig = field(default_factory=MLPConfig)
 
@@ -98,8 +114,6 @@ class PPOConfig:
     gae_lambda: float = 0.95
     advantage_eps: float = 1e-8
 
-    lr: float = 3e-4
-    adam_eps: float = 1e-5
     anneal_lr: bool = True
     update_epochs: int = 10
     minibatch_size: int = 256
@@ -143,6 +157,8 @@ class PPOLagConfig(PPOConfig):
         lagrangian: PID controller hyperparameters for the Lagrange multiplier.
 
     """
+
+    algo_name: ClassVar[str] = "ppo_lag"
 
     cost_critic: MLPConfig = field(default_factory=MLPConfig)
     cost_gamma: float = 0.99
@@ -191,18 +207,21 @@ class ExperimentConfig:
 
     Attributes:
         env: Environment safety, normalization, and vectorization configuration.
-        ppo: PPO agent network and optimization hyperparameters.
+        agent: PPO agent network and optimization hyperparameters.
         train: Training loop, checkpointing, and evaluation settings.
-        algo_name: Algorithm identifier used for naming run directories and files.
         device: Target compute device string ("cpu" or "cuda").
 
     """
 
     env: EnvConfig = field(default_factory=EnvConfig)
-    ppo: PPOConfig | PPOLagConfig = field(default_factory=PPOConfig)
+    agent: AgentConfig = field(default_factory=PPOConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
-    algo_name: str = "ppo"
     device: str = "cpu"
+
+    @property
+    def algo_name(self) -> str:
+        """The algorithm identifier for the configured agent."""
+        return self.agent.algo_name
 
     @staticmethod
     def sample_seeds(num_seeds: int, master_seed: int = 2026) -> list[int]:
@@ -272,7 +291,7 @@ class ExperimentConfig:
         payload: dict[str, object] = {
             "algo_name": self.algo_name,
             "env": asdict(self.env),
-            "ppo": asdict(self.ppo),
+            "agent": asdict(self.agent),
             "train": {
                 k: v
                 for k, v in asdict(self.train).items()

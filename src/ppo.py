@@ -7,7 +7,7 @@ import torch
 from torch import nn, optim
 
 from .base import BaseAgent
-from .configs import PPOConfig
+from .configs import AgentConfig, PPOConfig
 from .networks import GaussianActor, ValueNetwork
 
 if TYPE_CHECKING:
@@ -33,7 +33,8 @@ class PPO(BaseAgent):
         state_dim: int,
         action_dim: int,
         device: torch.device,
-        cfg: PPOConfig | None = None,
+        cfg: AgentConfig | None = None,
+        cost_limit: float = float("inf")
     ) -> None:
         """Initialize the PPO agent.
 
@@ -42,10 +43,20 @@ class PPO(BaseAgent):
             action_dim: Dimension of the action space.
             device: Device to run the networks on (CPU or GPU).
             cfg: Configuration for PPO.
+            cost_limit: Unused in unconstrained PPO; accepted for uniform
+                agent construction.
+
+        Raises:
+            TypeError: If 'cfg' is not a 'PPOConfig' instance.
 
         """
+        del cost_limit
         super().__init__(device)
-        self.cfg: PPOConfig = PPOConfig() if cfg is None else cfg
+        resolved_cfg: AgentConfig = PPOConfig() if cfg is None else cfg
+        if not isinstance(resolved_cfg, PPOConfig):
+            msg = f"Expected PPOConfig, got {type(resolved_cfg).__name__}"
+            raise TypeError(msg)
+        self.cfg: PPOConfig = resolved_cfg
 
         self.actor: GaussianActor = GaussianActor(
             state_dim=state_dim,
@@ -98,6 +109,20 @@ class PPO(BaseAgent):
         state = state.to(device=self.device, dtype=torch.float32)
         return self.critic(state)
 
+    @torch.no_grad()
+    def get_cost_value(self, state: torch.Tensor) -> torch.Tensor | None:
+        """Return None for unconstrained PPO (overridden by constrained agents).
+
+        Args:
+            state: Current state.
+
+        Returns:
+            None for unconstrained agents.
+
+        """
+        del self, state
+        return None
+
     def set_lr_progress(self, progress_remaining: float) -> None:
         """Linearly anneal actor and critic learning rates if enabled.
 
@@ -118,6 +143,7 @@ class PPO(BaseAgent):
         last_value: torch.Tensor,
         *,
         last_cost_value: torch.Tensor | None = None,
+        rollout_cost: float = float("nan")
     ) -> None:
         """Compute GAE returns and normalized advantages in the rollout buffer.
 
@@ -126,9 +152,11 @@ class PPO(BaseAgent):
             last_value: Value estimate for the state after the last rollout step.
             last_cost_value: Unused in unconstrained PPO; used by constrained
                 subclasses.
+            rollout_cost: Unused in unconstrained PPO; used by constrained
+                subclasses.
 
         """
-        del last_cost_value
+        del last_cost_value, rollout_cost
         buffer.compute_returns_and_advantages(
             last_value, gamma=self.cfg.gamma, gae_lambda=self.cfg.gae_lambda
         )
@@ -140,6 +168,7 @@ class PPO(BaseAgent):
         last_value: torch.Tensor,
         *,
         last_cost_value: torch.Tensor | None = None,
+        rollout_cost: float = float("nan"),
     ) -> dict[str, float]:
         """Update the actor and critic networks using the collected experiences.
 
@@ -147,6 +176,8 @@ class PPO(BaseAgent):
             buffer: Rollout buffer containing collected experiences.
             last_value: Value estimate for the state after the last rollout step.
             last_cost_value: Optional cost-value bootstrap estimate forwarded to
+                '_prepare_buffer'.
+            rollout_cost: Optional mean episodic cost for the rollout forwarded to
                 '_prepare_buffer'.
 
         Returns:
@@ -156,7 +187,12 @@ class PPO(BaseAgent):
         if buffer.ptr == 0:
             return {}
 
-        self._prepare_buffer(buffer, last_value, last_cost_value=last_cost_value)
+        self._prepare_buffer(
+            buffer,
+            last_value,
+            last_cost_value=last_cost_value,
+            rollout_cost=rollout_cost,
+        )
 
         total_samples: int = int(buffer.valid[: buffer.ptr].sum().item())
         if total_samples == 0:

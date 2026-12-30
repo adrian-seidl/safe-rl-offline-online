@@ -4,6 +4,7 @@
 from .buffers import RolloutBuffer
 from .configs import (
     ActorConfig,
+    AgentConfig,
     EnvConfig,
     ExperimentConfig,
     LagrangianConfig,
@@ -29,6 +30,7 @@ from .wrappers import make_env
 __all__ = [
     "PPO",
     "ActorConfig",
+    "AgentConfig",
     "EnvConfig",
     "ExperimentConfig",
     "LagrangianConfig",
