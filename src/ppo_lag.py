@@ -122,16 +122,14 @@ class PPOLag(PPO):
         raw_lambda: float = pid.kp * error + self._integral + pid.kd * derivative
         self.lagrangian_multiplier = max(0.0, raw_lambda)
         if pid.max_lambda is not None:
-            self.lagrangian_multiplier = min(
-                pid.max_lambda, self.lagrangian_multiplier
-            )
+            self.lagrangian_multiplier = min(pid.max_lambda, self.lagrangian_multiplier)
 
     def _prepare_buffer(
         self,
         buffer: RolloutBuffer,
         last_value: torch.Tensor,
         *,
-        last_cost_value: torch.Tensor | None = None
+        last_cost_value: torch.Tensor | None = None,
     ) -> None:
         """Compute reward and cost GAE returns/advantages and normalize them.
 
@@ -197,15 +195,13 @@ class PPOLag(PPO):
 
         """
         state: dict[str, Any] = super().state_dict()
-        state.update(
-            {
-                "cost_critic": self.cost_critic.state_dict(),
-                "cost_critic_optimizer": self.cost_critic_optimizer.state_dict(),
-                "lagrangian_multiplier": self.lagrangian_multiplier,
-                "pid_integral": self._integral,
-                "pid_prev_cost": self._prev_cost,
-            }
-        )
+        state.update({
+            "cost_critic": self.cost_critic.state_dict(),
+            "cost_critic_optimizer": self.cost_critic_optimizer.state_dict(),
+            "lagrangian_multiplier": self.lagrangian_multiplier,
+            "pid_integral": self._integral,
+            "pid_prev_cost": self._prev_cost,
+        })
         return state
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:

@@ -251,10 +251,7 @@ def _resume_training(
     return start_update, global_step
 
 
-def _record_episode_stats(
-    info: dict[str, Any],
-    stats: _RolloutStats
-) -> None:
+def _record_episode_stats(info: dict[str, Any], stats: _RolloutStats) -> None:
     """Append completed episode returns and lengths from a step info dict.
 
     Args:
@@ -354,7 +351,7 @@ def _save_agent_and_stats(
             "obs_var": torch.as_tensor(norm_obs_env.obs_rms.var),
             "obs_count": float(norm_obs_env.obs_rms.count),
         },
-        env_stats_path
+        env_stats_path,
     )
 
 
@@ -387,9 +384,7 @@ def load_checkpoint(
     agent.load(ckpt_path)
 
     if stats_path.exists():
-        env_stats: dict[str, torch.Tensor] = torch.load(
-            stats_path, weights_only=True
-        )
+        env_stats: dict[str, torch.Tensor] = torch.load(stats_path, weights_only=True)
         norm_obs_env.obs_rms.mean = env_stats["obs_mean"].numpy()
         norm_obs_env.obs_rms.var = env_stats["obs_var"].numpy()
         norm_obs_env.obs_rms.count = float(env_stats["obs_count"])
@@ -399,7 +394,7 @@ def _save_checkpoint(
     cfg: ExperimentConfig,
     norm_obs_env: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
-    tracker: _MetricsTracker
+    tracker: _MetricsTracker,
 ) -> None:
     """Persist agent weights, observation normalization stats, and metrics.
 
@@ -486,7 +481,7 @@ def train(
                 row["violation_rate"] * 100.0,
                 row["cost_ratio"] * 100.0,
                 row["mean_ep_length"],
-                row.get("approx_kl", 0.0)
+                row.get("approx_kl", 0.0),
             )
 
         if global_step >= next_eval_step or is_last_update:
@@ -536,15 +531,11 @@ def evaluate(
         Polars DataFrame containing per-episode evaluation returns and lengths.
 
     """
-    eval_env, eval_norm_obs = make_env(
-        cfg.env, device=device, training=False
-    )
+    eval_env, eval_norm_obs = make_env(cfg.env, device=device, training=False)
     eval_norm_obs.obs_rms = train_norm_obs.obs_rms
 
     phase: str = "test" if test else "eval"
-    num_episodes: int = (
-        cfg.train.test_episodes if test else cfg.train.eval_episodes
-    )
+    num_episodes: int = cfg.train.test_episodes if test else cfg.train.eval_episodes
     eval_obs, _ = eval_env.reset(seed=cfg.phase_seed(phase))
     eval_stats = _RolloutStats()
 
@@ -642,8 +633,7 @@ def save_run_manifest(cfg: ExperimentConfig, master_seed: int | None) -> None:
             "eval_env_reset": cfg.phase_seed("eval"),
             "test_env_reset": cfg.phase_seed("test"),
             "render_env_resets": [
-                cfg.phase_seed("render", ep)
-                for ep in range(cfg.train.render_episodes)
+                cfg.phase_seed("render", ep) for ep in range(cfg.train.render_episodes)
             ],
         },
         "versions": {
@@ -734,9 +724,9 @@ def run_suite(
 
     """
     all_test_metrics: list[pl.DataFrame] = []
-    last_run: tuple[
-        ExperimentConfig, gym.wrappers.vector.NormalizeObservation, PPO
-    ] | None = None
+    last_run: (
+        tuple[ExperimentConfig, gym.wrappers.vector.NormalizeObservation, PPO] | None
+    ) = None
 
     for seed in seeds:
         seed_cfg = replace(base_cfg, train=replace(base_cfg.train, seed=seed))

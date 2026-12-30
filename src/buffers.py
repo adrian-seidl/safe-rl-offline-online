@@ -355,13 +355,11 @@ class RolloutBuffer:
         )
 
         if last_cost_value is not None:
-            resolved_cost_gamma: float = (
-                gamma if cost_gamma is None else cost_gamma
-            )
+            resolved_cost_gamma: float = gamma if cost_gamma is None else cost_gamma
             resolved_cost_gae_lambda: float = (
                 gae_lambda if cost_gae_lambda is None else cost_gae_lambda
             )
-            self.cost_advantages[:self.ptr], self.cost_returns[:self.ptr] = (
+            self.cost_advantages[: self.ptr], self.cost_returns[: self.ptr] = (
                 self._compute_gae(
                     self.costs,
                     self.cost_values,
@@ -399,7 +397,7 @@ class RolloutBuffer:
             if cost_adv.numel() > 1:
                 self.cost_advantages[: self.ptr][valid_mask] = (
                     cost_adv - cost_adv.mean()
-                )
+                ) / (cost_adv.std() + eps)
 
     def get_batches(self, minibatch_size: int) -> Iterator[RolloutBatch]:
         """Yield batches of transitions from the buffer.
@@ -443,7 +441,7 @@ class RolloutBuffer:
         )
 
         for start in range(0, indices.numel(), minibatch_size):
-            batch_idx: torch.Tensor = indices[start: start + minibatch_size]
+            batch_idx: torch.Tensor = indices[start : start + minibatch_size]
             yield RolloutBatch(
                 states=states[batch_idx],
                 actions=actions[batch_idx],

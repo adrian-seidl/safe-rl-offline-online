@@ -175,9 +175,9 @@ class ValueNetwork(MLP):
     """
 
     def __init__(
-            self,
-            state_dim: int,
-            cfg: MLPConfig,
+        self,
+        state_dim: int,
+        cfg: MLPConfig,
     ) -> None:
         """Initialize the state-value network.
 

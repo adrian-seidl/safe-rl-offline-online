@@ -267,7 +267,7 @@ class ExperimentConfig:
             "run_root",
             "log_every",
             "save_every",
-            "render_episodes"
+            "render_episodes",
         }
         payload: dict[str, object] = {
             "algo_name": self.algo_name,
@@ -277,7 +277,7 @@ class ExperimentConfig:
                 k: v
                 for k, v in asdict(self.train).items()
                 if k not in ignored_train_keys
-            }
+            },
         }
         raw: str = json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode()).hexdigest()[:8]

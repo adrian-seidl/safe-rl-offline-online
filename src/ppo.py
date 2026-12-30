@@ -117,7 +117,7 @@ class PPO(BaseAgent):
         buffer: RolloutBuffer,
         last_value: torch.Tensor,
         *,
-        last_cost_value: torch.Tensor | None = None
+        last_cost_value: torch.Tensor | None = None,
     ) -> None:
         """Compute GAE returns and normalized advantages in the rollout buffer.
 
@@ -156,9 +156,7 @@ class PPO(BaseAgent):
         if buffer.ptr == 0:
             return {}
 
-        self._prepare_buffer(
-            buffer, last_value, last_cost_value=last_cost_value
-        )
+        self._prepare_buffer(buffer, last_value, last_cost_value=last_cost_value)
 
         total_samples: int = int(buffer.valid[: buffer.ptr].sum().item())
         if total_samples == 0:
@@ -254,7 +252,8 @@ class PPO(BaseAgent):
 
         log_ratio: torch.Tensor = torch.clamp(
             new_log_probs - old_log_probs,
-            min=-self.cfg.log_ratio_clip, max=self.cfg.log_ratio_clip,
+            min=-self.cfg.log_ratio_clip,
+            max=self.cfg.log_ratio_clip,
         )
         ratio: torch.Tensor = torch.exp(log_ratio)
         surrogate_1: torch.Tensor = ratio * advantages
