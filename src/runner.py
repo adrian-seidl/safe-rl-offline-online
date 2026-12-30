@@ -286,20 +286,20 @@ def _record_episode_stats(info: dict[str, Any], stats: _RolloutStats) -> None:
 
 
 def _collect_rollout(
-    cfg: ExperimentConfig,
     env: TorchVecEnvWrapper,
     agent: PPO,
     buffer: RolloutBuffer,
     obs: torch.Tensor,
+    num_steps: int,
 ) -> tuple[torch.Tensor, _RolloutStats]:
     """Collect one buffer of rollout transitions and record episode statistics.
 
     Args:
-        cfg: Top-level experiment configuration dataclass.
         env: PyTorch-wrapped vectorized training environment.
         agent: PPO agent selecting actions and estimating state values.
         buffer: Pre-allocated rollout storage buffer to populate.
         obs: Initial observation tensor for the rollout.
+        num_steps: Number of environment steps to collect per environment.
 
     Returns:
         Tuple of the final observation tensor, episode returns, episode lengths,
@@ -309,7 +309,7 @@ def _collect_rollout(
     buffer.reset()
     stats = _RolloutStats()
 
-    for _ in range(cfg.train.buffer_size):
+    for _ in range(num_steps):
         action, log_prob, value = agent.get_action(obs)
         cost_value: torch.Tensor | None = agent.get_cost_value(obs)
         next_obs, reward, terminated, truncated, info = env.step(action)
@@ -467,8 +467,12 @@ def train(
     obs, _ = env.reset(seed=cfg.phase_seed("train", start_update))
 
     for update in range(start_update, total_updates + 1):
-        obs, stats = _collect_rollout(cfg, env, agent, buffer, obs)
-        global_step += batch_size
+        remaining_steps: int = cfg.train.total_timesteps - global_step
+        rollout_steps: int = min(
+            cfg.train.buffer_size, -(-remaining_steps // cfg.env.num_envs)
+        )
+        obs, stats = _collect_rollout(env, agent, buffer, obs, rollout_steps)
+        global_step += rollout_steps * cfg.env.num_envs
         agent.global_step = global_step
         agent.set_lr_progress(1.0 - (update - 1) / total_updates)
 
@@ -602,27 +606,18 @@ def render_eval(
         device: Target PyTorch device for environment tensors.
 
     """
-    env = gym.make(cfg.env.env_id, render_mode="human")
-    obs_mean: np.ndarray = train_norm_obs.obs_rms.mean
-    obs_var: np.ndarray = train_norm_obs.obs_rms.var
-    eps: float = cfg.env.norm_eps
-    obs_clip: float = cfg.env.obs_clip
+    env, norm_obs_env = make_env(
+        cfg.env, device=device, training=False, render_mode="human"
+    )
+    norm_obs_env.obs_rms = train_norm_obs.obs_rms
 
     for ep in range(cfg.train.render_episodes):
         obs, _ = env.reset(seed=cfg.phase_seed("render", ep))
         done: bool = False
         while not done:
-            norm_obs: np.ndarray = np.clip(
-                (obs - obs_mean) / np.sqrt(obs_var + eps), -obs_clip, obs_clip
-            )
-            obs_tensor: torch.Tensor = torch.tensor(
-                norm_obs, dtype=torch.float32, device=device
-            ).unsqueeze(0)
-            action, _, _ = agent.get_action(obs_tensor, deterministic=True)
-            np_action: np.ndarray = action.squeeze(0).cpu().numpy()
-
-            obs, _, terminated, truncated, _ = env.step(np_action)
-            done = bool(terminated or truncated)
+            action, _, _ = agent.get_action(obs, deterministic=True)
+            obs, _, terminated, truncated, _ = env.step(action)
+            done = bool((terminated or truncated).item())
 
     env.close()
 

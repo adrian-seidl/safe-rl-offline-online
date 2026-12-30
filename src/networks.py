@@ -8,7 +8,7 @@ from torch import nn
 from torch.distributions import Normal
 
 if TYPE_CHECKING:
-    from configs import ActorConfig, MLPConfig
+    from .configs import ActorConfig, MLPConfig
 
 
 class MLP(nn.Module):

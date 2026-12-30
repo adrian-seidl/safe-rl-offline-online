@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 if TYPE_CHECKING:
-    from configs import EnvConfig
+    from .configs import EnvConfig
 
 
 class VelocityCostWrapper(gym.vector.VectorWrapper):
@@ -37,7 +37,7 @@ class VelocityCostWrapper(gym.vector.VectorWrapper):
         *,
         seed: int | None = None,
         options: dict[str, Any] | None = None,
-    ) -> tuple[torch.Tensor, dict[str, Any]]:
+    ) -> tuple[np.ndarray, dict[str, Any]]:
         """Reset environments and clear running episode costs.
 
         Args:
@@ -179,7 +179,7 @@ class TorchVecEnvWrapper(gym.vector.VectorWrapper):
         )
 
     def _to_tensor(
-        self, array: np.ndarray, dtype: torch.dtype = np.float32
+        self, array: np.ndarray, dtype: torch.dtype = torch.float32
     ) -> torch.Tensor:
         """Convert a NumPy array to a tensor on self.device.
 
@@ -199,6 +199,7 @@ def make_env(
     device: torch.device,
     *,
     training: bool = True,
+    render_mode: str | None = None,
 ) -> tuple[TorchVecEnvWrapper, gym.wrappers.vector.NormalizeObservation]:
     """Create a normalized, PyTorch-wrapped Gymnasium vector environment.
 
@@ -206,16 +207,23 @@ def make_env(
         cfg: Environment safety, normalization, and vectorization configuration.
         device: Target PyTorch device for environment tensors.
         training: Whether to normalize rewards and update observation stats.
+        render_mode: Optional Gymnasium render mode (e.g., "human").
 
     Returns:
         Tuple of the PyTorch-wrapped vector environment and observation normalizer.
 
     """
-    num_envs: int = cfg.num_envs if training else cfg.eval_num_envs
+    num_envs: int = (
+        cfg.num_envs
+        if training
+        else 1
+        if render_mode is not None
+        else cfg.eval_num_envs)
     raw_env: gym.vector.VectorEnv = gym.make_vec(
         cfg.env_id,
         num_envs=num_envs,
         vectorization_mode="async" if training else "sync",
+        render_mode=render_mode,
     )
     if cfg.velocity_limit is not None:
         raw_env = VelocityCostWrapper(raw_env, velocity_limit=cfg.velocity_limit)
