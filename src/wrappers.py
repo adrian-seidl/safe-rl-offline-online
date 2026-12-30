@@ -8,6 +8,8 @@ import numpy as np
 import torch
 
 if TYPE_CHECKING:
+    from gymnasium.wrappers.utils import RunningMeanStd
+
     from .configs import EnvConfig
 
 
@@ -200,7 +202,7 @@ def make_env(
     *,
     training: bool = True,
     render_mode: str | None = None,
-    obs_rms: gym.wrappers.util.RunningMeanStd | None = None,
+    obs_rms: RunningMeanStd | None = None,
 ) -> tuple[TorchVecEnvWrapper, gym.wrappers.vector.NormalizeObservation]:
     """Create a normalized, PyTorch-wrapped Gymnasium vector environment.
 
