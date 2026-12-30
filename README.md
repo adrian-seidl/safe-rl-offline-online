@@ -84,7 +84,7 @@ ruff check --preview .
 - [x] Reproducible multi-seed `runner.py` pipeline with Polars Parquet logging and JSON manifests
 - [x] **PPO** (Proximal Policy Optimization — unconstrained baseline)
 - [x] **CPPO-PID / PPO-Lag** (PID-Lagrangian PPO — online Safe RL baseline)
-- [ ] **CSPO** (Constrained Safe Policy Optimization)
+- [ ] **CSPO** (Constrained-Sensitive Policy Optimization)
 - [ ] **COX-Q** (Constrained Offline-to-Online Q-learning)
 - [ ] **CCAC** (Constrained Conservative Actor-Critic)
 - [ ] Final benchmark evaluation on **Hopper** and **Ant** velocity environments (reward/cost curves & rollouts)
