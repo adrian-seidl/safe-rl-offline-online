@@ -2,7 +2,7 @@
 """Rollout buffer for storing trajectories in Proximal Policy Optimization (PPO)."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import torch
 
@@ -266,35 +266,45 @@ class RolloutBuffer:
 
         self.ptr += 1
 
-    def _compute_gae(
+    def compute_returns_and_advantages(
         self,
-        rewards: torch.Tensor,
-        values: torch.Tensor,
-        final_values: torch.Tensor,
         last_value: torch.Tensor,
         *,
         gamma: float,
         gae_lambda: float,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Compute GAE advantages and returns for a reward or cost stream.
+        stream: Literal["reward", "cost"] = "reward",
+    ) -> None:
+        """Compute returns and advantages using GAE.
 
         Args:
-            rewards: Step rewards or costs tensor.
-            values: State value estimates.
-            final_values: Pre-reset next-state value estimates for truncated steps.
-            last_value: Bootstrap value estimate for the state after the last step.
+            last_value: Value estimate for the last state.
             gamma: Discount factor.
-            gae_lambda: GAE smoothing parameter.
-
-        Returns:
-            Tuple of computed advantages and target returns tensor.
+            gae_lambda: GAE lambda parameter.
+            stream: Target trajectory stream ("reward" or "cost")
 
         """
+        if self.ptr == 0:
+            return
+
+        if stream == "reward":
+            rewards, values, final_values = (
+                self.rewards,
+                self.values,
+                self.final_values,
+            )
+            advantages_out, returns_out = self.advantages, self.returns
+        else:
+            rewards, values, final_values = (
+                self.costs,
+                self.cost_values,
+                self.final_cost_values,
+            )
+            advantages_out, returns_out = self.cost_advantages, self.cost_returns
+
         last_val: torch.Tensor = self._prepare_tensor(last_value, (self.num_envs,))
         last_advantage: torch.Tensor = torch.zeros(
             self.num_envs, dtype=torch.float32, device=self.device
         )
-        advantages: torch.Tensor = torch.zeros_like(values)
 
         for step in reversed(range(self.ptr)):
             episode_end: torch.Tensor = torch.logical_or(
@@ -317,58 +327,9 @@ class RolloutBuffer:
             last_advantage = (
                 delta + gamma * gae_lambda * next_non_episode_end * last_advantage
             )
-            advantages[step] = last_advantage
+            advantages_out[step] = last_advantage
 
-        returns: torch.Tensor = advantages[: self.ptr] + values[: self.ptr]
-        return advantages[: self.ptr], returns
-
-    def compute_returns_and_advantages(
-        self,
-        last_value: torch.Tensor,
-        *,
-        gamma: float,
-        gae_lambda: float,
-        last_cost_value: torch.Tensor | None = None,
-        cost_gamma: float | None = None,
-        cost_gae_lambda: float | None = None,
-    ) -> None:
-        """Compute returns and advantages using GAE.
-
-        Args:
-            last_value: Value estimate for the last state.
-            gamma: Discount factor.
-            gae_lambda: GAE lambda parameter.
-            last_cost_value: Optional cost-value estimate for the last state.
-            cost_gamma: Optional discount factor for costs (defaults to gamma).
-            cost_gae_lambda: Optional GAE lambda for costs (defaults to gae_lambda).
-
-        """
-        if self.ptr == 0:
-            return
-        self.advantages[: self.ptr], self.returns[: self.ptr] = self._compute_gae(
-            self.rewards,
-            self.values,
-            self.final_values,
-            last_value,
-            gamma=gamma,
-            gae_lambda=gae_lambda,
-        )
-
-        if last_cost_value is not None:
-            resolved_cost_gamma: float = gamma if cost_gamma is None else cost_gamma
-            resolved_cost_gae_lambda: float = (
-                gae_lambda if cost_gae_lambda is None else cost_gae_lambda
-            )
-            self.cost_advantages[: self.ptr], self.cost_returns[: self.ptr] = (
-                self._compute_gae(
-                    self.costs,
-                    self.cost_values,
-                    self.final_cost_values,
-                    last_cost_value,
-                    gamma=resolved_cost_gamma,
-                    gae_lambda=resolved_cost_gae_lambda,
-                )
-            )
+        returns_out[: self.ptr] = advantages_out[: self.ptr] + values[: self.ptr]
 
     def normalize_advantages(
         self,
@@ -441,7 +402,7 @@ class RolloutBuffer:
         )
 
         for start in range(0, indices.numel(), minibatch_size):
-            batch_idx: torch.Tensor = indices[start: start + minibatch_size]
+            batch_idx: torch.Tensor = indices[start : start + minibatch_size]
             yield RolloutBatch(
                 states=states[batch_idx],
                 actions=actions[batch_idx],

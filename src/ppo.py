@@ -34,7 +34,7 @@ class PPO(BaseAgent):
         action_dim: int,
         device: torch.device,
         cfg: AgentConfig | None = None,
-        cost_limit: float = float("inf")
+        cost_limit: float = float("inf"),
     ) -> None:
         """Initialize the PPO agent.
 
@@ -143,7 +143,7 @@ class PPO(BaseAgent):
         last_value: torch.Tensor,
         *,
         last_cost_value: torch.Tensor | None = None,
-        rollout_cost: float = float("nan")
+        rollout_cost: float = float("nan"),
     ) -> None:
         """Compute GAE returns and normalized advantages in the rollout buffer.
 

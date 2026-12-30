@@ -200,6 +200,7 @@ def make_env(
     *,
     training: bool = True,
     render_mode: str | None = None,
+    obs_rms: gym.wrappers.util.RunningMeanStd | None = None,
 ) -> tuple[TorchVecEnvWrapper, gym.wrappers.vector.NormalizeObservation]:
     """Create a normalized, PyTorch-wrapped Gymnasium vector environment.
 
@@ -208,6 +209,7 @@ def make_env(
         device: Target PyTorch device for environment tensors.
         training: Whether to normalize rewards and update observation stats.
         render_mode: Optional Gymnasium render mode (e.g., "human").
+        obs_rms: Optional running mean/variance statistics to share with the normalizer.
 
     Returns:
         Tuple of the PyTorch-wrapped vector environment and observation normalizer.
@@ -218,7 +220,8 @@ def make_env(
         if training
         else 1
         if render_mode is not None
-        else cfg.eval_num_envs)
+        else cfg.eval_num_envs
+    )
     raw_env: gym.vector.VectorEnv = gym.make_vec(
         cfg.env_id,
         num_envs=num_envs,
@@ -231,6 +234,8 @@ def make_env(
     norm_obs_env: gym.wrappers.vector.NormalizeObservation = (
         gym.wrappers.vector.NormalizeObservation(raw_env)
     )
+    if obs_rms is not None:
+        norm_obs_env.obs_rms = obs_rms
     clipped_obs_env: gym.vector.VectorEnv = gym.wrappers.vector.TransformObservation(
         norm_obs_env,
         lambda obs: np.clip(obs, -cfg.obs_clip, cfg.obs_clip),

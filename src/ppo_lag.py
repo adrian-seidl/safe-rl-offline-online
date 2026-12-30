@@ -165,12 +165,13 @@ class PPOLag(PPO):
             self.update_lagrangian(rollout_cost, self.cost_limit)
 
         buffer.compute_returns_and_advantages(
-            last_value,
-            gamma=self.cfg.gamma,
-            gae_lambda=self.cfg.gae_lambda,
-            last_cost_value=last_cost_value,
-            cost_gamma=self.cfg.cost_gamma,
-            cost_gae_lambda=self.cfg.cost_gae_lambda,
+            last_value, gamma=self.cfg.gamma, gae_lambda=self.cfg.gae_lambda
+        )
+        buffer.compute_returns_and_advantages(
+            last_cost_value,
+            gamma=self.cfg.cost_gamma,
+            gae_lambda=self.cfg.cost_gae_lambda,
+            stream="cost",
         )
         buffer.normalize_advantages(eps=self.cfg.advantage_eps, normalize_cost=True)
 
@@ -186,7 +187,7 @@ class PPOLag(PPO):
 
         """
         lam: torch.Tensor = torch.tensor(
-           self.lagrangian_multiplier, dtype=torch.float32, device=self.device
+            self.lagrangian_multiplier, dtype=torch.float32, device=self.device
         )
         combined_adv: torch.Tensor = (
             batch.advantages - lam * batch.cost_advantages

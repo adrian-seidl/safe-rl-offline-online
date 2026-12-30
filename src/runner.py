@@ -476,11 +476,11 @@ def train(
             sum(stats.costs) / len(stats.costs) if stats.costs else float("nan")
         )
         update_metrics: dict[str, float] = agent.update(
-                buffer,
-                agent.get_value(obs),
-                last_cost_value=agent.get_cost_value(obs),
-                rollout_cost=rollout_cost,
-            )
+            buffer,
+            agent.get_value(obs),
+            last_cost_value=agent.get_cost_value(obs),
+            rollout_cost=rollout_cost,
+        )
 
         row = tracker.record_rollout(
             update=update,
@@ -514,7 +514,7 @@ def train(
 
         if global_step >= next_eval_step or is_last_update:
             step_eval_df: pl.DataFrame = evaluate(
-                cfg, norm_obs_env, agent, agent.device
+                cfg, norm_obs_env, agent
             ).with_columns(
                 pl.lit(cfg.train.seed).alias("seed"),
                 pl.lit(global_step).alias("global_step"),
@@ -542,7 +542,6 @@ def evaluate(
     cfg: ExperimentConfig,
     train_norm_obs: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
-    device: torch.device,
     *,
     test: bool = False,
 ) -> pl.DataFrame:
@@ -552,15 +551,18 @@ def evaluate(
         cfg: Top-level experiment configuration dataclass.
         train_norm_obs: Training observation normalizer providing frozen stats.
         agent: Trained PPO agent to evaluate.
-        device: Target PyTorch device for environment tensors.
         test: Whether to run final test evaluation instead of periodic validation.
 
     Returns:
         Polars DataFrame containing per-episode evaluation returns and lengths.
 
     """
-    eval_env, eval_norm_obs = make_env(cfg.env, device=device, training=False)
-    eval_norm_obs.obs_rms = train_norm_obs.obs_rms
+    eval_env, _ = make_env(
+        cfg.env,
+        device=agent.device,
+        training=False,
+        obs_rms=train_norm_obs.obs_rms,
+    )
 
     phase: str = "test" if test else "eval"
     num_episodes: int = cfg.train.test_episodes if test else cfg.train.eval_episodes
@@ -591,7 +593,6 @@ def render_eval(
     cfg: ExperimentConfig,
     train_norm_obs: gym.wrappers.vector.NormalizeObservation,
     agent: PPO,
-    device: torch.device,
 ) -> None:
     """Render deterministic evaluation episodes in MuJoCo's interactive viewer.
 
@@ -599,13 +600,15 @@ def render_eval(
         cfg: Training configuration dataclass specifying environment and episodes.
         train_norm_obs: Training observation normalizer providing frozen stats.
         agent: Trained PPO agent to evaluate.
-        device: Target PyTorch device for environment tensors.
 
     """
-    env, norm_obs_env = make_env(
-        cfg.env, device=device, training=False, render_mode="human"
+    env, _ = make_env(
+        cfg.env,
+        device=agent.device,
+        training=False,
+        render_mode="human",
+        obs_rms=train_norm_obs.obs_rms,
     )
-    norm_obs_env.obs_rms = train_norm_obs.obs_rms
 
     for ep in range(cfg.train.render_episodes):
         obs, _ = env.reset(seed=cfg.phase_seed("render", ep))
@@ -792,7 +795,7 @@ def run_suite(
 
         load_checkpoint(run_cfg, run_norm_obs_env, run_agent)
         test_metrics: pl.DataFrame = evaluate(
-            run_cfg, run_norm_obs_env, run_agent, run_agent.device, test=True
+            run_cfg, run_norm_obs_env, run_agent, test=True
         ).with_columns(
             pl.lit(seed).alias("seed"),
             pl.lit(run_agent.global_step).alias("global_step"),
@@ -812,6 +815,6 @@ def run_suite(
     )
 
     if render_last and last_run is not None:
-        render_eval(*last_run, last_run[2].device)
+        render_eval(*last_run)
 
     return summary_df
