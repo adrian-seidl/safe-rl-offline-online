@@ -286,20 +286,20 @@ def _record_episode_stats(info: dict[str, Any], stats: _RolloutStats) -> None:
 
 
 def _collect_rollout(
+    cfg: ExperimentConfig,
     env: TorchVecEnvWrapper,
     agent: PPO,
     buffer: RolloutBuffer,
     obs: torch.Tensor,
-    num_steps: int,
 ) -> tuple[torch.Tensor, _RolloutStats]:
     """Collect one buffer of rollout transitions and record episode statistics.
 
     Args:
+        cfg: Top-level experiment configuration dataclass.
         env: PyTorch-wrapped vectorized training environment.
         agent: PPO agent selecting actions and estimating state values.
         buffer: Pre-allocated rollout storage buffer to populate.
         obs: Initial observation tensor for the rollout.
-        num_steps: Number of environment steps to collect per environment.
 
     Returns:
         Tuple of the final observation tensor, episode returns, episode lengths,
@@ -309,7 +309,7 @@ def _collect_rollout(
     buffer.reset()
     stats = _RolloutStats()
 
-    for _ in range(num_steps):
+    for _ in range(cfg.train.buffer_size):
         action, log_prob, value = agent.get_action(obs)
         cost_value: torch.Tensor | None = agent.get_cost_value(obs)
         next_obs, reward, terminated, truncated, info = env.step(action)
@@ -461,18 +461,14 @@ def train(
         (global_step // cfg.train.eval_every_steps) + 1
     ) * cfg.train.eval_every_steps
     batch_size: int = cfg.train.buffer_size * cfg.env.num_envs
-    total_updates: int = (cfg.train.total_timesteps + batch_size - 1) // batch_size
+    total_updates: int = cfg.train.total_timesteps // batch_size
     cfg.run_dir.mkdir(parents=True, exist_ok=True)
 
     obs, _ = env.reset(seed=cfg.phase_seed("train", start_update))
 
     for update in range(start_update, total_updates + 1):
-        remaining_steps: int = cfg.train.total_timesteps - global_step
-        rollout_steps: int = min(
-            cfg.train.buffer_size, -(-remaining_steps // cfg.env.num_envs)
-        )
-        obs, stats = _collect_rollout(env, agent, buffer, obs, rollout_steps)
-        global_step += rollout_steps * cfg.env.num_envs
+        obs, stats = _collect_rollout(cfg, env, agent, buffer, obs)
+        global_step += batch_size
         agent.global_step = global_step
         agent.set_lr_progress(1.0 - (update - 1) / total_updates)
 
@@ -617,7 +613,7 @@ def render_eval(
         while not done:
             action, _, _ = agent.get_action(obs, deterministic=True)
             obs, _, terminated, truncated, _ = env.step(action)
-            done = bool((terminated or truncated).item())
+            done = bool((terminated | truncated).item())
 
     env.close()
 
